@@ -1,0 +1,178 @@
+// Edit windows for signals, triggers and actions.
+import { modal, esc, formValues, wireShowIf } from './ui.js';
+
+const sel = (name, label, opts, value, showIf) => `<label class="field"${showIf ? ` data-showif='${esc(JSON.stringify(showIf))}'` : ''}><span>${esc(label)}</span><select name="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(value) === String(v) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>`;
+const inp = (name, label, value, { showIf, ph = '', type = 'text', hint = '' } = {}) => `<label class="field"${showIf ? ` data-showif='${esc(JSON.stringify(showIf))}'` : ''}><span>${esc(label)}</span><input name="${name}" type="${type}" value="${esc(value ?? '')}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false">${hint ? `<span class="hint">${hint}</span>` : ''}</label>`;
+const localDT = (iso) => { if (!iso) return ''; const d = new Date(iso); if (isNaN(d)) return ''; const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
+const fromLocal = (v) => (v ? new Date(v).toISOString() : undefined);
+const numOrNull = (v) => (v === '' || v == null ? null : Number(v));
+const OPS = [['above', 'is above'], ['below', 'is below'], ['crosses_above', 'crosses above'], ['crosses_below', 'crosses below']];
+const MARKETS = [['', 'Detect'], ['crypto', 'Crypto'], ['stock', 'Stock / ETF'], ['forex', 'Forex'], ['commodity', 'Commodity'], ['index', 'Index']];
+
+export function editSignal(node, { kinds, onSave, isNew }) {
+  const c = node?.config || { kind: 'price', asset: 'BTC', op: 'below', value: '' };
+  const K = (k) => ({ kind: k });
+  const text = ['x', 'news', 'rss', 'webhook'];
+  const hookUrl = c.token ? `${location.origin}/hooks/${c.token}` : '';
+  const body = `
+    ${sel('kind', 'Watch', Object.entries(kinds).map(([k, v]) => [k, v.label]), c.kind)}
+    <div class="grid2">
+      ${inp('asset', 'Asset', c.asset, { showIf: K(['price', 'change', 'indicator']), ph: 'BTC, ETH, AAPL, EUR/USD, gold' })}
+      ${sel('market', 'Market', MARKETS, c.market || '', K(['price', 'change', 'indicator']))}
+    </div>
+    <div class="grid2" data-showif='{"kind":"price"}'>${sel('op', 'Price', OPS, c.op || 'below')}${inp('value', 'Level', c.kind === 'price' ? c.value : '', { ph: '60000', type: 'number' })}</div>
+    <div class="grid3" data-showif='{"kind":"change"}'>${sel('direction', 'Direction', [['down', 'Falls'], ['up', 'Rises'], ['either', 'Moves either way']], c.direction || 'down')}${inp('pct', 'By (%)', c.pct ?? 5, { type: 'number' })}${sel('window', 'Within', [['15m', '15 min'], ['1h', '1 hour'], ['4h', '4 hours'], ['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']], c.window || '24h')}</div>
+    <div data-showif='{"kind":"indicator"}' class="grid3">
+      ${sel('indicator', 'Indicator', [['rsi', 'RSI'], ['sma', 'Price vs SMA'], ['ema', 'Price vs EMA'], ['sma_cross', 'SMA cross'], ['ema_cross', 'EMA cross']], c.indicator || 'rsi')}
+      ${sel('timeframe', 'Candles', ['1m', '5m', '15m', '30m', '1h', '4h', '1d'].map((x) => [x, x]), c.timeframe || '1h')}
+      ${sel('iop', 'Condition', OPS, c.kind === 'indicator' ? c.op : 'below')}
+      ${inp('period', 'Period', c.period ?? 14, { type: 'number', showIf: { indicator: ['rsi', 'sma', 'ema'] } })}
+      ${inp('ivalue', 'RSI level', c.kind === 'indicator' ? c.value ?? 30 : 30, { type: 'number', showIf: { indicator: 'rsi' } })}
+      ${inp('fast', 'Fast', c.fast ?? 20, { type: 'number', showIf: { indicator: ['sma_cross', 'ema_cross'] } })}
+      ${inp('slow', 'Slow', c.slow ?? 50, { type: 'number', showIf: { indicator: ['sma_cross', 'ema_cross'] } })}
+    </div>
+    ${inp('handle', 'X account', c.handle ? '@' + c.handle : '', { showIf: K('x'), ph: '@DrProfitCrypto' })}
+    ${inp('query', 'Search the news for', c.query, { showIf: K('news'), ph: 'bitcoin ETF' })}
+    ${inp('url', 'Feed URL', c.url, { showIf: K('rss'), ph: 'https://www.reddit.com/r/CryptoCurrency/.rss', hint: 'Any RSS or Atom feed: blogs, Substack, Reddit (.rss), YouTube channels (https://www.youtube.com/feeds/videos.xml?channel_id=…).' })}
+    ${inp('statement', 'It says that…', c.statement, { showIf: K(text), ph: 'DrProfitCrypto recommends going long BTC', hint: 'An AI reads every new item and checks that it clearly says this. Leave empty on a webhook to fire on any call.' })}
+    ${inp('keywords', 'Must contain (optional)', (c.keywords || []).join(', '), { showIf: K(text), ph: 'btc|bitcoin, long', hint: 'Comma-separated; use | for alternatives. Items without them are skipped before the AI reads them (cheaper).' })}
+    ${inp('everySeconds', 'Check every (seconds)', c.everySeconds ?? '', { showIf: K(['x', 'news', 'rss']), type: 'number', ph: c.kind === 'x' ? '300' : '120', hint: 'The X API free tier allows few reads: keep 300 s or more.' })}
+    ${inp('at', 'Date and time', localDT(c.at), { showIf: K('time'), type: 'datetime-local' })}
+    <div data-showif='{"kind":"webhook"}' class="field"><span>Webhook URL</span>${hookUrl ? `<div class="copy"><input readonly value="${esc(hookUrl)}"><button type="button" class="btn small" data-copy="${esc(hookUrl)}">Copy</button></div><span class="hint">POST anything to it (TradingView: Alert → Notifications → Webhook URL). Keep it secret: anyone with it can fire this signal. TradingView needs a public address (see the README).</span>` : '<span class="hint">The URL appears once the signal is saved.</span>'}</div>
+    ${inp('title', 'Title on the board (optional)', node?.title || '', { ph: 'Written for you' })}`;
+  modal({
+    title: isNew ? 'New signal' : 'Edit signal', body,
+    buttons: [{ label: 'Cancel', act: 'cancel' }, { label: isNew ? 'Add' : 'Save', act: 'save', kind: 'primary' }],
+    onOpen: (el) => { wireShowIf(el); el.addEventListener('click', (e) => { const b = e.target.closest('[data-copy]'); if (b) { navigator.clipboard.writeText(b.dataset.copy); b.textContent = 'Copied'; } }); },
+    onAction: async (act, el) => {
+      const v = formValues(el);
+      const cfg = { kind: v.kind };
+      if (['price', 'change', 'indicator'].includes(v.kind)) { cfg.asset = v.asset.trim(); if (v.market) cfg.market = v.market; else cfg.market = null; }
+      if (v.kind === 'price') Object.assign(cfg, { op: v.op, value: Number(v.value) });
+      if (v.kind === 'change') Object.assign(cfg, { direction: v.direction, pct: Number(v.pct), window: v.window });
+      if (v.kind === 'indicator') Object.assign(cfg, { indicator: v.indicator, timeframe: v.timeframe, op: v.iop, period: Number(v.period) || undefined, value: Number(v.ivalue), fast: Number(v.fast) || undefined, slow: Number(v.slow) || undefined });
+      if (v.kind === 'x') cfg.handle = v.handle;
+      if (v.kind === 'news') cfg.query = v.query;
+      if (v.kind === 'rss') cfg.url = v.url;
+      if (text.includes(v.kind)) { cfg.statement = v.statement; cfg.keywords = v.keywords.split(',').map((x) => x.trim()).filter(Boolean); if (v.everySeconds) cfg.everySeconds = Number(v.everySeconds); }
+      if (v.kind === 'webhook' && c.token) cfg.token = c.token;
+      if (v.kind === 'time') cfg.at = fromLocal(v.at);
+      const needsAsset = ['price', 'change', 'indicator'].includes(v.kind) && !cfg.asset;
+      if (needsAsset) throw new Error('Which asset?');
+      if (v.kind === 'price' && !v.value) throw new Error('Which price level?');
+      await onSave({ config: cfg, title: v.title.trim() });
+    }
+  });
+}
+
+export function editTrigger(node, { onSave, isNew }) {
+  const c = node?.config || { mode: 'once', logic: 'all' };
+  const s = c.schedule || {};
+  const dayBoxes = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => `<label class="check"><input type="checkbox" name="day${i}" ${(s.days || [0, 1, 2, 3, 4, 5, 6]).includes(i) ? 'checked' : ''}>${d}</label>`).join('');
+  const body = `
+    ${sel('mode', 'Fires', [['once', 'Once, the first time it is true'], ['every', 'Every time it becomes true'], ['schedule', 'On a schedule (e.g. DCA)']], c.mode)}
+    ${sel('logic', 'With several signals', [['all', 'All of them must be true'], ['any', 'Any of them is enough']], c.logic)}
+    ${inp('cooldownMinutes', 'Wait at least (minutes) between two fires', c.cooldownMinutes ?? 60, { type: 'number', showIf: { mode: 'every' } })}
+    <div data-showif='{"mode":"schedule"}' class="field">
+      ${sel('stype', 'Schedule', [['interval', 'Every N minutes / hours'], ['time', 'At a time of day']], s.time ? 'time' : 'interval')}
+    </div>
+    <div class="grid2" data-showif='{"mode":"schedule"}'>
+      ${inp('everyValue', 'Every', s.everyMinutes ? (s.everyMinutes % 1440 === 0 ? s.everyMinutes / 1440 : s.everyMinutes % 60 === 0 ? s.everyMinutes / 60 : s.everyMinutes) : 1, { type: 'number', showIf: { stype: 'interval' } })}
+      ${sel('everyUnit', 'Unit', [['1', 'minutes'], ['60', 'hours'], ['1440', 'days'], ['10080', 'weeks']], s.everyMinutes ? (s.everyMinutes % 10080 === 0 ? '10080' : s.everyMinutes % 1440 === 0 ? '1440' : s.everyMinutes % 60 === 0 ? '60' : '1') : '1440', { stype: 'interval' })}
+      ${inp('time', 'Time (your computer’s time zone)', s.time || '09:00', { type: 'time', showIf: { stype: 'time' } })}
+    </div>
+    <div data-showif='{"mode":"schedule","stype":"time"}' class="field"><span>Days</span><div class="kv">${dayBoxes}</div></div>
+    <div class="grid2">
+      ${inp('from', 'Not before (optional)', localDT(c.from), { type: 'datetime-local' })}
+      ${inp('until', 'Not after (optional)', localDT(c.until), { type: 'datetime-local' })}
+    </div>
+    ${inp('maxFires', 'Stop after this many fires (optional)', c.maxFires ?? '', { type: 'number', showIf: { mode: ['every', 'schedule'] } })}
+    <p class="hint muted">With no signal connected and a “Not before” time, the trigger fires once at that time.</p>`;
+  modal({
+    title: isNew ? 'New trigger' : 'Edit trigger', body,
+    buttons: [{ label: 'Cancel', act: 'cancel' }, { label: isNew ? 'Add' : 'Save', act: 'save', kind: 'primary' }],
+    onOpen: (el) => {
+      wireShowIf(el);
+      // the schedule sub-fields depend on two selects
+      const fix = () => { const m = el.querySelector('[name=mode]').value; el.querySelectorAll('[data-showif*="stype"]').forEach((x) => { if (m !== 'schedule') x.hidden = true; }); };
+      el.addEventListener('change', fix); fix();
+    },
+    onAction: async (act, el) => {
+      const v = formValues(el);
+      const cfg = { mode: v.mode, logic: v.logic, from: fromLocal(v.from) || null, until: fromLocal(v.until) || null };
+      if (v.mode === 'every') cfg.cooldownMinutes = Number(v.cooldownMinutes) || 0;
+      if (v.mode === 'schedule') {
+        const days = [0, 1, 2, 3, 4, 5, 6].filter((i) => el.querySelector(`[name=day${i}]`).checked);
+        cfg.schedule = v.stype === 'time' ? { time: v.time, days } : { everyMinutes: Math.max(1, Number(v.everyValue) * Number(v.everyUnit)) };
+      }
+      if (v.maxFires) cfg.maxFires = Number(v.maxFires);
+      await onSave({ config: cfg, title: '' });
+    }
+  });
+}
+
+export function editAction(node, { accounts, board, onSave, onRun, isNew }) {
+  const c = node?.config || { kind: 'trade', asset: 'BTC', side: 'long', amount: { type: 'usd', value: 100 }, leverage: 1, stopLossPct: 5, takeProfitSteps: [] };
+  const steps = c.takeProfitSteps || [];
+  const stepRow = (s = { pct: '', sizePct: '' }) => `<div class="st"><input name="sp" type="number" placeholder="+% price" value="${esc(s.pct)}" aria-label="Price move"><input name="ss" type="number" placeholder="% of position" value="${esc(s.sizePct)}" aria-label="Share of the position"><button type="button" class="btn small" data-rm>✕</button></div>`;
+  const acctOpts = [['', `Board account (${accounts.find((a) => a.id === board.accountId)?.name || 'Paper trading'})`], ...accounts.map((a) => [a.id, a.name])];
+  const T = (k) => ({ kind: k });
+  const body = `
+    ${sel('kind', 'Do', [['trade', 'Open a trade'], ['close', 'Close a position'], ['notify', 'Send a notification']], c.kind)}
+    <div class="grid2">
+      ${inp('asset', 'Asset', c.asset, { showIf: T(['trade', 'close']), ph: 'BTC, ETH, AAPL, EUR/USD' })}
+      ${sel('market', 'Market', MARKETS, c.market || '', T(['trade', 'close']))}
+    </div>
+    <div class="grid2" data-showif='{"kind":"trade"}'>
+      ${sel('side', 'Side', [['long', 'Long (leveraged)'], ['short', 'Short (leveraged)'], ['buy', 'Buy (spot)'], ['sell', 'Sell (spot)']], c.side)}
+      ${inp('leverage', 'Leverage (×)', c.leverage ?? 1, { type: 'number', showIf: { side: ['long', 'short'] } })}
+    </div>
+    <div class="grid2" data-showif='{"kind":"trade"}'>
+      ${inp('amount', 'Amount', c.amount?.value ?? 100, { type: 'number' })}
+      ${sel('amountType', 'In', [['usd', 'Dollars (margin)'], ['pct', '% of free balance']], c.amount?.type || 'usd')}
+    </div>
+    <div class="grid3" data-showif='{"kind":"trade"}'>
+      ${inp('stopLossPct', 'Stop loss (−% price)', c.stopLossPct ?? '', { type: 'number', ph: 'none' })}
+      ${inp('takeProfitPct', 'Take profit (+% price)', c.takeProfitPct ?? '', { type: 'number', ph: 'none' })}
+      ${inp('trailingStopPct', 'Trailing stop (%)', c.trailingStopPct ?? '', { type: 'number', ph: 'none' })}
+    </div>
+    <div class="field" data-showif='{"kind":"trade"}'><span>Take profit in steps (replaces the single take profit)</span><div class="steps" id="steps">${steps.map(stepRow).join('')}</div><div><button type="button" class="btn small" data-add-step>+ Add a step</button></div><span class="hint">Example: +5% → close 50%, +10% → close the rest.</span></div>
+    <div class="grid2" data-showif='{"kind":"close"}'>
+      ${sel('closeSide', 'Which position', [['any', 'Any'], ['long', 'Long'], ['short', 'Short']], c.side || 'any')}
+      ${inp('fraction', 'Close (% of it)', c.fraction ?? 100, { type: 'number' })}
+    </div>
+    ${sel('accountId', 'Trading account', acctOpts, c.accountId || '', T(['trade', 'close']))}
+    ${inp('url', 'Webhook URL', c.url, { showIf: T('notify'), ph: 'https://hooks.slack.com/services/… or https://ntfy.sh/my-topic', hint: 'Slack, Discord, Teams incoming webhooks, ntfy.sh, Zapier/Make, or your own endpoint. It receives JSON with "text" and "content".' })}
+    ${inp('message', 'Message', c.message, { showIf: T('notify'), ph: 'BTC long signal fired' })}
+    ${inp('title', 'Title on the board (optional)', node?.title || '', { ph: 'Written for you' })}`;
+  modal({
+    title: isNew ? 'New action' : 'Edit action', body,
+    left: !isNew && c.kind !== 'notify' ? [{ label: 'Run now', act: 'run' }] : !isNew ? [{ label: 'Send a test', act: 'run' }] : [],
+    buttons: [{ label: 'Cancel', act: 'cancel' }, { label: isNew ? 'Add' : 'Save', act: 'save', kind: 'primary' }],
+    onOpen: (el) => {
+      wireShowIf(el);
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-add-step]')) el.querySelector('#steps').insertAdjacentHTML('beforeend', stepRow());
+        const rm = e.target.closest('[data-rm]'); if (rm) rm.parentElement.remove();
+      });
+    },
+    onAction: async (act, el) => {
+      if (act === 'run') { await onRun(); return; }
+      const v = formValues(el);
+      const cfg = { kind: v.kind };
+      if (v.kind === 'notify') Object.assign(cfg, { url: v.url.trim(), message: v.message });
+      else {
+        cfg.asset = v.asset.trim(); cfg.market = v.market || null; cfg.accountId = v.accountId || null;
+        if (!cfg.asset) throw new Error('Which asset?');
+        if (v.kind === 'close') Object.assign(cfg, { side: v.closeSide, fraction: Number(v.fraction) || 100 });
+        else {
+          const sp = [...el.querySelectorAll('[name=sp]')].map((i) => i.value), ss = [...el.querySelectorAll('[name=ss]')].map((i) => i.value);
+          const st = sp.map((p, i) => ({ pct: Number(p), sizePct: Number(ss[i]) })).filter((s) => s.pct > 0 && s.sizePct > 0);
+          Object.assign(cfg, { side: v.side, leverage: Number(v.leverage) || 1, amount: { type: v.amountType, value: Number(v.amount) || 0 }, stopLossPct: numOrNull(v.stopLossPct), takeProfitPct: st.length ? null : numOrNull(v.takeProfitPct), trailingStopPct: numOrNull(v.trailingStopPct), takeProfitSteps: st });
+          if (!(cfg.amount.value > 0)) throw new Error('How much?');
+        }
+      }
+      await onSave({ config: cfg, title: v.title.trim() });
+    }
+  });
+}

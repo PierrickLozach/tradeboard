@@ -1,0 +1,395 @@
+// Tradeboard server: REST API + live events + static frontend.
+import express from 'express';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { Store, SecretBox, mask, uid } from './store.js';
+import { CATALOGUE, byType, complete } from './ai/index.js';
+import { PLATFORMS, ccxtExchanges, makeBroker } from './brokers/index.js';
+import { Market, resolveAsset } from './market/index.js';
+import { SIGNAL_KINDS } from './signals/index.js';
+import { Engine, PAPER_ACCOUNT } from './engine.js';
+import { applyGraph, normalizeNode, newBoard, layout } from './board.js';
+import { chat, describeTest } from './agent.js';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const ACCOUNT_SECRETS = ['apiKey', 'secret', 'password', 'uid', 'walletAddress', 'privateKey', 'login', 'twofa', 'token'];
+
+export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'data'), fetchImpl = fetch, startEngine = true, password = process.env.APP_PASSWORD || '', allowedHosts = (process.env.ALLOWED_HOSTS || '').split(',').filter(Boolean) } = {}) {
+  const store = new Store(dataDir);
+  const box = new SecretBox(dataDir);
+  const market = new Market({ exchange: store.data.settings.marketExchange, fetchImpl });
+  const clients = new Set();
+  const emit = (ev) => { const s = `data: ${JSON.stringify(ev.type === 'board' ? { type: 'board', board: publicBoard(ev.board) } : ev)}\n\n`; for (const c of clients) c.write(s); };
+  const engine = new Engine({ store, box, market, emit, fetchImpl });
+  const db = store.data;
+  let exchangesCache = null;
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', process.env.TRUST_PROXY === '1');
+
+  // ---------- security headers, host check (DNS rebinding), origin check (CSRF), optional password
+  const sessionKey = crypto.createHash('sha256').update(box.key).update('session').digest();
+  const sign = (v) => v + '.' + crypto.createHmac('sha256', sessionKey).update(v).digest('base64url');
+  const verify = (s) => { if (!s) return false; const i = s.lastIndexOf('.'); const v = s.slice(0, i); const good = sign(v); return good.length === s.length && crypto.timingSafeEqual(Buffer.from(good), Buffer.from(s)) && Number(v) > Date.now(); };
+  const cookie = (req, name) => (req.headers.cookie || '').split(/;\s*/).map((c) => c.split('=')).find(([k]) => k === name)?.[1];
+  app.use((req, res, next) => {
+    res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Cross-Origin-Opener-Policy': 'same-origin',
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
+    if (req.path.startsWith('/hooks/')) return next(); // webhooks: any host, authenticated by their secret token
+    const host = (req.headers.host || '').replace(/:\d+$/, '');
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(host);
+    if (!local && !allowedHosts.includes(host) && !password) return res.status(403).type('text').send('Unknown host. Set ALLOWED_HOSTS (and APP_PASSWORD) to open Tradeboard to other computers.');
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const origin = req.headers.origin;
+      if (origin && new URL(origin).host !== req.headers.host) return res.status(403).json({ error: 'Cross-site request refused' });
+      if (!origin && req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({ error: 'Cross-site request refused' });
+    }
+    if (password && req.path.startsWith('/api/') && req.path !== '/api/login' && req.path !== '/api/session' && !verify(cookie(req, 'tb_sid'))) return res.status(401).json({ error: 'Sign in first', login: true });
+    next();
+  });
+  app.use(express.json({ limit: '2mb' }));
+  app.use('/hooks', express.text({ type: () => true, limit: '64kb' }));
+
+  const fails = new Map();
+  app.get('/api/session', (req, res) => res.json({ passwordRequired: !!password, signedIn: !password || verify(cookie(req, 'tb_sid')) }));
+  app.post('/api/login', (req, res) => {
+    const ip = req.ip;
+    const f = fails.get(ip) || { n: 0, until: 0 };
+    if (f.until > Date.now()) return res.status(429).json({ error: 'Too many attempts, wait a minute' });
+    const a = crypto.createHash('sha256').update(String(req.body?.password || '')).digest();
+    const b = crypto.createHash('sha256').update(password).digest();
+    if (!password || !crypto.timingSafeEqual(a, b)) { f.n++; if (f.n >= 5) { f.until = Date.now() + 60000; f.n = 0; } fails.set(ip, f); return res.status(401).json({ error: 'Wrong password' }); }
+    fails.delete(ip);
+    const secure = req.secure ? '; Secure' : '';
+    res.set('Set-Cookie', `tb_sid=${sign(String(Date.now() + 30 * 864e5))}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 86400}${secure}`).json({ ok: true });
+  });
+
+  // ---------- helpers
+  const wrap = (fn) => async (req, res) => { try { const r = await fn(req, res); if (!res.headersSent) res.json(r ?? { ok: true }); } catch (e) { res.status(e.status || 400).json({ error: e.message }); } };
+  const err = (msg, status = 400) => Object.assign(new Error(msg), { status });
+  const getBoard = (id) => db.boards.find((b) => b.id === id) || (() => { throw err('Board not found', 404); })();
+  const touch = (b) => { b.updatedAt = Date.now(); store.save(); emit({ type: 'board', board: b }); };
+  function publicBoard(b) {
+    const out = structuredClone(b);
+    for (const n of out.nodes) if (n.state) { delete n.state.seen; delete n.state.inbox; }
+    out.positions = db.positions.filter((p) => p.boardId === b.id && p.status === 'open');
+    return out;
+  }
+  const boardSummary = (b) => ({ id: b.id, name: b.name, status: b.status, updatedAt: b.updatedAt, accountId: b.accountId });
+  const publicProvider = (p) => {
+    const sec = box.open(p.secrets) || {};
+    return { id: p.id, name: p.name, type: p.type, model: p.model, config: p.config, secrets: Object.fromEntries(Object.entries(sec).filter(([, v]) => v).map(([k, v]) => [k, mask(v)])) };
+  };
+  const publicAccount = (a) => {
+    const sec = box.open(a.secrets) || {};
+    return { id: a.id, name: a.name, platform: a.platform, config: a.config, secrets: Object.fromEntries(Object.entries(sec).filter(([, v]) => v).map(([k, v]) => [k, mask(v)])), updatedAt: a.updatedAt };
+  };
+  // split a form into public config and secrets; empty secret = keep the saved one
+  function splitFields(body, secretNames, oldSecrets = {}) {
+    const config = {}, secrets = { ...oldSecrets };
+    for (const [k, v] of Object.entries(body || {})) {
+      if (['name', 'type', 'model', 'platform', 'id'].includes(k)) continue;
+      if (secretNames.includes(k)) { if (v === null) delete secrets[k]; else if (v !== '' && v != null && !String(v).startsWith('••••')) secrets[k] = String(v).trim(); }
+      else if (v !== undefined) config[k] = typeof v === 'string' ? v.trim() : v;
+    }
+    return { config, secrets };
+  }
+  const providerSecrets = (type) => (byType(type)?.fields || []).filter((f) => f.secret).map((f) => f.name);
+
+  // ---------- meta
+  app.get('/api/meta', wrap(() => {
+    exchangesCache ||= ccxtExchanges();
+    return { ai: CATALOGUE, platforms: PLATFORMS, exchanges: exchangesCache, signalKinds: SIGNAL_KINDS };
+  }));
+  app.get('/api/state', wrap(() => ({
+    boards: db.boards.map(boardSummary).sort((a, b) => b.updatedAt - a.updatedAt),
+    providers: db.providers.map(publicProvider),
+    accounts: [{ ...PAPER_ACCOUNT, secrets: {} }, ...db.accounts.map(publicAccount)],
+    settings: publicSettings()
+  })));
+  function publicSettings() {
+    const { secrets, ...s } = db.settings;
+    const x = box.open(secrets?.x) || {};
+    return { ...s, xBearerToken: mask(x.bearerToken) };
+  }
+  app.patch('/api/settings', wrap((req) => {
+    const b = req.body || {};
+    const s = db.settings;
+    for (const k of ['liveTrading']) if (k in b) s[k] = b[k] === true;
+    for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
+    if (s.tickSeconds && s.tickSeconds < 5) s.tickSeconds = 5;
+    for (const k of ['defaultProviderId', 'judgeProviderId']) if (k in b) s[k] = b[k] || null;
+    if ('xRssTemplate' in b) s.xRssTemplate = String(b.xRssTemplate || '').trim();
+    if ('marketExchange' in b) { s.marketExchange = String(b.marketExchange || 'binance'); market.setExchange(s.marketExchange); }
+    if ('xBearerToken' in b && !String(b.xBearerToken || '').startsWith('••••')) { s.secrets ||= {}; s.secrets.x = b.xBearerToken ? box.seal({ bearerToken: String(b.xBearerToken).trim() }) : null; }
+    store.save();
+    return publicSettings();
+  }));
+
+  // ---------- AI providers
+  app.post('/api/providers', wrap((req) => {
+    const b = req.body || {};
+    const cat = byType(b.type);
+    if (!cat) throw err('Unknown provider type');
+    const { config, secrets } = splitFields(b, providerSecrets(b.type));
+    const p = { id: uid('ai_'), name: String(b.name || cat.label).slice(0, 60), type: b.type, model: String(b.model || cat.defaultModel || '').trim(), config, secrets: box.seal(secrets), createdAt: Date.now() };
+    db.providers.push(p);
+    if (!db.settings.defaultProviderId) db.settings.defaultProviderId = p.id;
+    store.save();
+    return publicProvider(p);
+  }));
+  app.patch('/api/providers/:id', wrap((req) => {
+    const p = db.providers.find((x) => x.id === req.params.id) || (() => { throw err('Not found', 404); })();
+    const b = req.body || {};
+    const { config, secrets } = splitFields(b, providerSecrets(p.type), box.open(p.secrets) || {});
+    p.config = { ...p.config, ...config };
+    p.secrets = box.seal(secrets);
+    if (b.name) p.name = String(b.name).slice(0, 60);
+    if (b.model != null) p.model = String(b.model).trim();
+    store.save();
+    return publicProvider(p);
+  }));
+  app.delete('/api/providers/:id', wrap((req) => {
+    db.providers = db.providers.filter((x) => x.id !== req.params.id);
+    if (db.settings.defaultProviderId === req.params.id) db.settings.defaultProviderId = db.providers[0]?.id || null;
+    if (db.settings.judgeProviderId === req.params.id) db.settings.judgeProviderId = null;
+    store.save();
+  }));
+  app.post('/api/providers/test', wrap(async (req) => {
+    const b = req.body || {};
+    let prov;
+    if (b.id) {
+      const p = db.providers.find((x) => x.id === b.id) || (() => { throw err('Not found', 404); })();
+      const { config, secrets } = splitFields(b, providerSecrets(p.type), box.open(p.secrets) || {});
+      prov = { type: p.type, model: b.model || p.model, ...p.config, ...config, ...secrets };
+    } else {
+      const { config, secrets } = splitFields(b, providerSecrets(b.type));
+      prov = { type: b.type, model: b.model || byType(b.type)?.defaultModel, ...config, ...secrets };
+    }
+    const t0 = Date.now();
+    const r = await complete(prov, { system: 'Reply with the single word: ready', messages: [{ role: 'user', content: 'Are you there?' }], maxTokens: 20 }, fetchImpl);
+    return { ok: true, ms: Date.now() - t0, reply: r.text.trim().slice(0, 100) };
+  }));
+
+  // ---------- trading accounts
+  app.post('/api/accounts', wrap(async (req) => {
+    const b = req.body || {};
+    if (!PLATFORMS.some((p) => p.platform === b.platform)) throw err('Unknown platform');
+    const { config, secrets } = splitFields(b, ACCOUNT_SECRETS);
+    const label = b.platform === 'ccxt' ? (ccxtExchanges().find((e) => e.id === config.exchange)?.name || config.exchange) : PLATFORMS.find((p) => p.platform === b.platform).label.split(' (')[0];
+    const a = { id: uid('acc_'), name: String(b.name || label).slice(0, 60), platform: b.platform, config, secrets: box.seal(secrets), createdAt: Date.now(), updatedAt: Date.now() };
+    makeBroker({ ...a, secrets }, { db: { paper: {} }, market }); // validates the config
+    db.accounts.push(a);
+    store.save();
+    return publicAccount(a);
+  }));
+  app.patch('/api/accounts/:id', wrap((req) => {
+    const a = db.accounts.find((x) => x.id === req.params.id) || (() => { throw err('Not found', 404); })();
+    const { config, secrets } = splitFields(req.body, ACCOUNT_SECRETS, box.open(a.secrets) || {});
+    a.config = { ...a.config, ...config };
+    a.secrets = box.seal(secrets);
+    if (req.body?.name) a.name = String(req.body.name).slice(0, 60);
+    a.updatedAt = Date.now();
+    engine.forgetBroker(a.id);
+    store.save();
+    return publicAccount(a);
+  }));
+  app.delete('/api/accounts/:id', wrap((req) => {
+    if (db.positions.some((p) => p.accountId === req.params.id && p.status === 'open')) throw err('This account still has open positions on a board. Close them first.');
+    db.accounts = db.accounts.filter((x) => x.id !== req.params.id);
+    for (const b of db.boards) if (b.accountId === req.params.id) b.accountId = 'paper';
+    engine.forgetBroker(req.params.id);
+    store.save();
+  }));
+  app.get('/api/accounts/:id/overview', wrap(async (req) => {
+    const br = engine.broker(req.params.id);
+    const [balance, positions] = await Promise.all([br.balance(), br.positions().catch((e) => ({ error: e.message }))]);
+    return { live: br.live, balance, positions };
+  }));
+  app.post('/api/accounts/paper/reset', wrap((req) => { engine.broker('paper').reset(Number(req.body?.balance) || 10000); for (const p of db.positions) if (p.accountId === 'paper' && p.status === 'open') { p.status = 'closed'; p.closeReason = 'Paper account reset'; p.closedAt = Date.now(); } store.save(); }));
+
+  // ---------- market
+  app.get('/api/market/price', wrap(async (req) => market.price(resolveAsset(req.query.asset, req.query.market || undefined))));
+  app.get('/api/market/candles', wrap(async (req) => {
+    const a = resolveAsset(req.query.asset, req.query.market || undefined);
+    const [candles, last] = await Promise.all([market.candles(a, { range: String(req.query.range || '1W') }), market.price(a).catch(() => null)]);
+    return { asset: a, range: req.query.range || '1W', candles: candles.map((c) => [c.t, c.c]), price: last?.price ?? candles.at(-1)?.c, change24h: last?.change24h };
+  }));
+
+  // ---------- boards
+  app.get('/api/boards', wrap(() => db.boards.map(boardSummary)));
+  app.post('/api/boards', wrap((req) => { const b = newBoard(req.body?.name || 'New board'); if (req.body?.accountId) b.accountId = req.body.accountId; db.boards.push(b); store.save(); return publicBoard(b); }));
+  app.get('/api/boards/:id', wrap((req) => publicBoard(getBoard(req.params.id))));
+  app.patch('/api/boards/:id', wrap((req) => {
+    const b = getBoard(req.params.id);
+    const body = req.body || {};
+    if (body.name != null) b.name = String(body.name).slice(0, 80) || b.name;
+    if (body.accountId) { engine.account(body.accountId); b.accountId = body.accountId; }
+    if (body.status === 'on' || body.status === 'off') setStatus(b, body.status);
+    touch(b);
+    return publicBoard(b);
+  }));
+  function setStatus(b, status) {
+    if (b.status === status) return;
+    b.status = status;
+    if (status === 'on') { b.armedAt = Date.now(); engine.log(b, 'board', 'Board on', `Watching ${b.nodes.filter((n) => n.type === 'signal').length} signal(s) on ${engine.account(b.accountId).name}`); setTimeout(() => engine.runBoard(b).catch(() => {}), 50); }
+    else engine.log(b, 'board', 'Board off', 'Stopped watching');
+  }
+  app.delete('/api/boards/:id', wrap((req) => {
+    const b = getBoard(req.params.id);
+    const open = db.positions.filter((p) => p.boardId === b.id && p.status === 'open');
+    if (open.length && !req.query.force) throw err(`This board has ${open.length} open position(s). Close them first, or delete anyway (they stay open on the account).`, 409);
+    db.boards = db.boards.filter((x) => x !== b);
+    db.plays = db.plays.filter((p) => p.boardId !== b.id);
+    for (const p of open) p.status = 'detached';
+    store.save();
+  }));
+  app.post('/api/boards/:id/duplicate', wrap((req) => {
+    const src = getBoard(req.params.id);
+    const b = { ...structuredClone(src), id: uid('b_'), name: src.name + ' (copy)', status: 'off', createdAt: Date.now(), updatedAt: Date.now(), chat: [] };
+    for (const n of b.nodes) n.state = {};
+    db.boards.push(b); store.save();
+    return publicBoard(b);
+  }));
+  app.put('/api/boards/:id/graph', wrap((req) => { const b = getBoard(req.params.id); applyGraph(b, req.body || {}); touch(b); return publicBoard(b); }));
+  app.post('/api/boards/:id/nodes', wrap((req) => {
+    const b = getBoard(req.params.id);
+    const n = normalizeNode({ type: req.body?.type, config: req.body?.config || {}, title: req.body?.title, x: req.body?.x, y: req.body?.y });
+    b.nodes.push(n); layout(b); touch(b);
+    return { board: publicBoard(b), node: n };
+  }));
+  app.patch('/api/boards/:id/nodes/:nid', wrap((req) => {
+    const b = getBoard(req.params.id);
+    const i = b.nodes.findIndex((n) => n.id === req.params.nid);
+    if (i < 0) throw err('Block not found', 404);
+    const old = b.nodes[i];
+    const body = req.body || {};
+    if (Object.keys(body).every((k) => k === 'x' || k === 'y')) { old.x = Number(body.x) || 0; old.y = Number(body.y) || 0; store.save(); return { ok: true }; }
+    b.nodes[i] = normalizeNode({ id: old.id, type: old.type, title: body.title ?? (body.config ? '' : old.title), config: body.config ? { ...old.config, ...body.config } : old.config, x: body.x ?? old.x, y: body.y ?? old.y }, old);
+    if (body.title == null && body.config && !/^(Long|Short|Buy|Sell|Close) /.test(old.title) && old.type !== 'trigger') b.nodes[i].title = old.title; // keep a custom title
+    if (body.resetState) b.nodes[i].state = {};
+    touch(b);
+    return publicBoard(b);
+  }));
+  app.delete('/api/boards/:id/nodes/:nid', wrap((req) => { const b = getBoard(req.params.id); b.nodes = b.nodes.filter((n) => n.id !== req.params.nid); b.edges = b.edges.filter((e) => e.from !== req.params.nid && e.to !== req.params.nid); touch(b); return publicBoard(b); }));
+  app.post('/api/boards/:id/nodes/:nid/duplicate', wrap((req) => {
+    const b = getBoard(req.params.id);
+    const src = b.nodes.find((n) => n.id === req.params.nid) || (() => { throw err('Block not found', 404); })();
+    const n = { ...structuredClone(src), id: uid(src.type[0] + '_'), x: src.x + 40, y: src.y + 40, state: src.config.kind === 'webhook' ? {} : {} };
+    if (n.config.kind === 'webhook') n.config.token = uid() + uid();
+    b.nodes.push(n);
+    for (const e of b.edges.filter((x) => x.to === src.id && src.type !== 'signal')) b.edges.push({ id: 'e_' + e.from + '_' + n.id, from: e.from, to: n.id });
+    touch(b);
+    return publicBoard(b);
+  }));
+  app.post('/api/boards/:id/edges', wrap((req) => {
+    const b = getBoard(req.params.id);
+    applyGraph(b, { nodes: b.nodes, edges: [...b.edges, { from: req.body?.from, to: req.body?.to }] });
+    touch(b);
+    return publicBoard(b);
+  }));
+  app.delete('/api/boards/:id/edges/:eid', wrap((req) => { const b = getBoard(req.params.id); b.edges = b.edges.filter((e) => e.id !== req.params.eid); touch(b); return publicBoard(b); }));
+  app.post('/api/boards/:id/test', wrap(async (req) => { const b = getBoard(req.params.id); const r = await engine.runBoard(b, { test: true }); return { report: r, text: describeTest(r) }; }));
+  app.post('/api/boards/:id/nodes/:nid/run', wrap(async (req) => {
+    const b = getBoard(req.params.id);
+    const a = b.nodes.find((n) => n.id === req.params.nid && n.type === 'action') || (() => { throw err('Action not found', 404); })();
+    const r = await engine.runAction(b, a, {});
+    touch(b);
+    if (!r.ok) throw err(r.error);
+    return { result: r, board: publicBoard(b) };
+  }));
+  app.post('/api/boards/:id/nodes/:nid/reset', wrap((req) => { const b = getBoard(req.params.id); const n = b.nodes.find((x) => x.id === req.params.nid); if (n) n.state = n.type === 'signal' ? { seen: n.state.seen, primed: n.state.primed } : {}; touch(b); return publicBoard(b); }));
+  app.get('/api/boards/:id/plays', wrap((req) => {
+    const b = getBoard(req.params.id);
+    return { plays: db.plays.filter((p) => p.boardId === b.id).slice(-300).reverse(), positions: db.positions.filter((p) => p.boardId === b.id).slice(-100).reverse() };
+  }));
+  app.post('/api/positions/:id/close', wrap(async (req) => {
+    const p = db.positions.find((x) => x.id === req.params.id && x.status === 'open') || (() => { throw err('Open position not found', 404); })();
+    const acct = engine.broker(p.accountId);
+    if (acct.live && !db.settings.liveTrading) throw err('Live trading is off: close it on the exchange, or turn live trading on in Settings → Safety');
+    await engine.closePosition(p, 'Closed by hand', 1);
+    return p;
+  }));
+
+  // ---------- chat
+  app.post('/api/boards/:id/chat', wrap(async (req) => {
+    const b = getBoard(req.params.id);
+    const text = String(req.body?.text || '').trim().slice(0, 4000);
+    if (!text) throw err('Empty message');
+    b.chat.push({ role: 'user', text, at: Date.now() });
+    touch(b);
+    let r;
+    try { r = await chat({ engine, board: b, text, provider: engine.provider() }); }
+    catch (e) { r = { reply: `The AI provider failed: ${e.message}`, error: true }; }
+    let reply = r.reply;
+    if (r.changed) {
+      const t = await engine.runBoard(b, { test: true }).catch(() => null);
+      const d = describeTest(t);
+      if (d) reply += '\n\n' + d;
+    }
+    if (r.status) setStatus(b, r.status);
+    b.chat.push({ role: 'assistant', text: reply, rules: r.rules || [], at: Date.now(), error: r.error || undefined });
+    if (b.chat.length > 200) b.chat = b.chat.slice(-200);
+    if (b.name === 'New board' && !r.changed && b.chat.length <= 2) b.name = text.slice(0, 48) + (text.length > 48 ? '…' : '');
+    touch(b);
+    return publicBoard(b);
+  }));
+
+  // ---------- webhooks (TradingView alerts, scripts)
+  const hookHits = new Map();
+  app.post('/hooks/:token', (req, res) => {
+    const token = req.params.token;
+    const now = Date.now();
+    const h = (hookHits.get(token) || []).filter((t) => now - t < 60000);
+    if (h.length >= 30) return res.status(429).json({ error: 'Too many calls' });
+    h.push(now); hookHits.set(token, h);
+    let found = 0;
+    const text = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
+    for (const b of db.boards) for (const n of b.nodes) {
+      if (n.type === 'signal' && n.config.kind === 'webhook' && n.config.token && n.config.token.length === token.length && crypto.timingSafeEqual(Buffer.from(n.config.token), Buffer.from(token))) {
+        n.state ||= {};
+        (n.state.inbox ||= []).push({ id: 'h' + now + Math.random().toString(36).slice(2, 6), text: text.slice(0, 4000) || '(empty)', at: now, author: 'webhook' });
+        n.state.inbox = n.state.inbox.slice(-20);
+        found++;
+        if (b.status === 'on') setTimeout(() => engine.runBoard(b).then(() => store.save()).catch(() => {}), 10);
+      }
+    }
+    store.save();
+    if (!found) return res.status(404).json({ error: 'Unknown webhook' });
+    res.json({ ok: true });
+  });
+
+  // ---------- live events
+  app.get('/api/events', (req, res) => {
+    res.set({ 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    res.flushHeaders();
+    res.write('retry: 3000\n\n');
+    clients.add(res);
+    const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+    req.on('close', () => { clearInterval(ping); clients.delete(res); });
+  });
+
+  app.use(express.static(path.join(ROOT, 'public'), { index: 'index.html', maxAge: 0 }));
+  app.get(/^\/board\/[^/]+$/, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
+  app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
+
+  if (startEngine) engine.start();
+  const shutdown = () => { engine.stop(); store.flush(); };
+  return { app, store, engine, market, box, shutdown };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PORT) || 8790;
+  const host = process.env.HOST || '127.0.0.1';
+  if (!['127.0.0.1', 'localhost', '::1'].includes(host) && !process.env.APP_PASSWORD) {
+    console.error(`HOST=${host} opens Tradeboard to the network: set APP_PASSWORD too.`);
+    process.exit(1);
+  }
+  const { app, shutdown } = createApp();
+  const server = app.listen(port, host, () => console.log(`Tradeboard on http://${host === '::1' ? '[::1]' : host}:${port}`));
+  const stop = () => { shutdown(); server.close(); process.exit(0); };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}

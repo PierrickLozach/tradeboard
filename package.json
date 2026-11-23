@@ -1,0 +1,21 @@
+{
+  "name": "tradeboard",
+  "version": "1.0.0",
+  "description": "Describe a trade in plain words, see it as Signal → Trigger → Action blocks, and run it on any exchange or broker with any AI provider.",
+  "type": "module",
+  "main": "server/index.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test test/*.test.mjs",
+    "test:browser:setup": "cd test/browser && npm install && npx playwright install chromium",
+    "test:browser": "node test/browser/ui.pw.mjs",
+    "test:all": "node --test test/*.test.mjs && node test/browser/ui.pw.mjs"
+  },
+  "dependencies": {
+    "ccxt": "^4.5.0",
+    "express": "^5.1.0"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,309 @@
+// Tradeboard frontend: boards, chat, plays, canvas wiring, live updates.
+import { api, $, $$, esc, toast, menu, confirmBox, money, num, when, ago } from './js/ui.js';
+import { BoardView } from './js/canvas.js';
+import { editSignal, editTrigger, editAction } from './js/editors.js';
+import { openSettings } from './js/settings.js';
+
+const S = { meta: null, state: null, board: null, tab: 'chat', sending: false, plays: null, ranges: {} };
+const ctx = { get accounts() { return S.state?.accounts || []; }, get maxLeverage() { return S.state?.settings?.maxLeverage || 20; }, ranges: S.ranges };
+
+const view = new BoardView({
+  viewport: $('#viewport'), world: $('#world'), nodesEl: $('#nodes'), edgesEl: $('#edges'), ctx,
+  onMove: (n) => api(`/api/boards/${S.board.id}/nodes/${n.id}`, { method: 'PATCH', body: { x: n.x, y: n.y } }).catch((e) => toast(e.message, true)),
+  onConnect: async (from, to) => {
+    const t = (id) => S.board.nodes.find((n) => n.id === id)?.type;
+    if (!((t(from) === 'signal' && t(to) === 'trigger') || (t(from) === 'trigger' && t(to) === 'action'))) return toast('Links go from a signal to a trigger, or from a trigger to an action', true);
+    setBoard(await api(`/api/boards/${S.board.id}/edges`, { method: 'POST', body: { from, to } }));
+  },
+  onEdgeClick: (id, e) => {
+    const anchor = { getBoundingClientRect: () => ({ left: e.clientX, right: e.clientX + 120, top: e.clientY, bottom: e.clientY }) };
+    menu(anchor, [{ label: 'Remove this link', act: 'rm' }], async () => setBoard(await api(`/api/boards/${S.board.id}/edges/${id}`, { method: 'DELETE' })));
+  }
+});
+
+async function refreshState() { S.state = await api('/api/state'); renderRecents(); renderTop(); }
+
+async function boot() {
+  const sess = await fetch('/api/session').then((r) => r.json());
+  if (!sess.signedIn) { (await import('./js/ui.js')).showLogin(); return; }
+  [S.meta] = await Promise.all([api('/api/meta'), refreshState()]);
+  const m = location.pathname.match(/^\/board\/([^/]+)/);
+  let id = m?.[1];
+  if (!id || !S.state.boards.some((b) => b.id === id)) id = S.state.boards[0]?.id;
+  if (id) await openBoard(id); else await newBoard();
+  if (!S.state.providers.length) setTimeout(() => toast('Connect an AI provider in Settings to use the chat'), 800);
+  events();
+}
+
+async function openBoard(id, push = true) {
+  const b = await api('/api/boards/' + id);
+  S.plays = null;
+  setBoard(b, true);
+  if (push && location.pathname !== '/board/' + id) history.pushState({}, '', '/board/' + id);
+  if (S.tab === 'plays') loadPlays();
+}
+async function newBoard() {
+  const b = await api('/api/boards', { method: 'POST', body: {} });
+  await refreshState();
+  await openBoard(b.id);
+  $('#composer-input').focus();
+}
+
+function setBoard(b, fresh = false) {
+  const first = fresh || S.board?.id !== b.id;
+  S.board = b;
+  view.setBoard(b, { fit: false });
+  $('#empty').hidden = b.nodes.length > 0;
+  if (first || !S.sending) renderChat();
+  renderTop();
+  renderRecents();
+  $('#plays-count').textContent = (b.positions || []).length || '';
+}
+
+// ------------------------------------------------------------------ top bar & recents
+function renderTop() {
+  const b = S.board;
+  if (!b || !S.state) return;
+  const name = $('#board-name');
+  if (document.activeElement !== name) name.value = b.name;
+  const run = $('#run-btn');
+  run.classList.toggle('on', b.status === 'on');
+  run.setAttribute('aria-checked', b.status === 'on');
+  run.querySelector('.label').textContent = b.status === 'on' ? 'On' : 'Off';
+  const acct = S.state.accounts.find((a) => a.id === b.accountId) || S.state.accounts[0];
+  $('#account-btn').textContent = acct ? acct.name : 'Paper trading';
+  document.title = `${b.name} · Tradeboard`;
+}
+function renderRecents() {
+  if (!S.state) return;
+  $('#recents').innerHTML = S.state.boards.map((b) => `<button class="recent ${S.board?.id === b.id ? 'active' : ''}" data-act="open-board" data-id="${b.id}" title="${esc(b.name)}">${b.status === 'on' ? '<span class="live"></span>' : ''}<span class="n">${esc(b.name)}</span></button>`).join('');
+}
+
+// ------------------------------------------------------------------ chat
+function renderChat() {
+  const c = $('#chat');
+  const b = S.board;
+  if (!b.chat.length) {
+    c.innerHTML = `<div class="msg assistant">Tell me the trade you want, in plain words. I turn it into blocks on the board: what to watch, when to fire, what to do.\n\nThe board starts Off and on ${esc((S.state.accounts.find((a) => a.id === b.accountId) || {}).name || 'Paper trading')}. Switch it On when the blocks look right.</div>`;
+    return;
+  }
+  c.innerHTML = b.chat.map((m) => (m.role === 'user' ? `<div class="msg user">${esc(m.text)}</div>` : `${(m.rules || []).map((r) => `<div class="rule"><div>${esc(r.title)}</div>${r.detail ? `<div class="d">${esc(r.detail)}</div>` : ''}</div>`).join('')}<div class="msg assistant${m.error ? ' error' : ''}">${esc(m.text)}</div>`)).join('') + (S.sending ? '<div class="msg assistant thinking">Thinking</div>' : '');
+  c.scrollTop = c.scrollHeight;
+}
+
+async function send(text) {
+  text = text.trim();
+  if (!text || S.sending) return;
+  S.sending = true;
+  $('#send-btn').disabled = true;
+  S.board.chat.push({ role: 'user', text });
+  renderChat();
+  $('#composer-input').value = '';
+  try {
+    const b = await api(`/api/boards/${S.board.id}/chat`, { method: 'POST', body: { text } });
+    S.sending = false;
+    const grew = b.nodes.length !== S.board.nodes.length;
+    setBoard(b);
+    renderChat();
+    if (grew) requestAnimationFrame(() => view.fit());
+    refreshState();
+  } catch (e) {
+    S.sending = false;
+    S.board.chat.push({ role: 'assistant', text: e.message, error: true });
+    renderChat();
+  } finally { $('#send-btn').disabled = false; }
+}
+
+// ------------------------------------------------------------------ plays
+async function loadPlays() {
+  if (!S.board) return;
+  S.plays = await api(`/api/boards/${S.board.id}/plays`);
+  renderPlays();
+}
+function renderPlays() {
+  const p = S.plays;
+  const el = $('#plays');
+  if (!p) { el.innerHTML = '<div class="empty-note">Loading…</div>'; return; }
+  const open = p.positions.filter((x) => x.status === 'open');
+  const closed = p.positions.filter((x) => x.status !== 'open');
+  const pnl = closed.reduce((s, x) => s + (x.pnl || 0), 0);
+  const posHtml = (x) => {
+    const u = x.status === 'open' ? x.unrealized : x.pnl;
+    return `<div class="pos"><div><b>${x.side === 'long' ? 'Long' : 'Short'} ${esc(x.asset.symbol)}</b> ${x.leverage > 1 ? x.leverage + '×' : ''} <span class="muted">${x.platform === 'paper' ? 'paper' : esc(x.platform)}</span></div>
+      <div class="pnl ${u >= 0 ? 'up' : 'down'}">${u == null ? '' : (u >= 0 ? '+' : '−') + money(Math.abs(u), 2)}</div>
+      <div class="muted">${num(x.qty || x.initialQty)} at ${money(x.entry)}${x.status === 'open' && x.mark ? ` · now ${money(x.mark)}` : x.exitPrice ? ` → ${money(x.exitPrice)}` : ''}${x.stopLossPrice && x.status === 'open' ? ` · stop ${money(x.stopLossPrice)}` : ''}${x.closeReason ? ' · ' + esc(x.closeReason) : ''}</div>
+      <div>${x.status === 'open' ? `<button class="btn small" data-act="close-pos" data-id="${x.id}">Close</button>` : `<span class="muted">${ago(x.closedAt)}</span>`}</div></div>`;
+  };
+  el.innerHTML = `
+    ${open.length ? `<div class="section-title">Open positions</div>${open.map(posHtml).join('')}` : ''}
+    ${closed.length ? `<div class="section-title">Closed · ${pnl >= 0 ? '+' : '−'}${money(Math.abs(pnl), 2)}</div>${closed.slice(0, 20).map(posHtml).join('')}` : ''}
+    <div class="section-title">Activity</div>
+    ${p.plays.map((x) => `<div class="play ${x.type}"><div class="h"><span>${esc(label(x.type))}</span><span title="${esc(when(x.at))}">${ago(x.at)}</span></div><div class="t">${esc(x.title)}</div><div>${esc(x.text || '')}${x.evidence?.url ? ` <a href="${esc(x.evidence.url)}" target="_blank" rel="noopener noreferrer">source</a>` : ''}</div></div>`).join('') || '<div class="empty-note">Nothing yet. When the board is On, every signal match, trigger and order shows here.</div>'}`;
+}
+const label = (t) => ({ signal: 'Signal matched', trigger: 'Trigger fired', order: 'Order', close: 'Position closed', error: 'Problem', blocked: 'Blocked', notify: 'Notification', board: 'Board' }[t] || t);
+
+// ------------------------------------------------------------------ nodes
+const nodeOf = (el) => S.board.nodes.find((n) => n.id === el.closest('.node')?.dataset.id);
+async function patchNode(n, body) { setBoard(await api(`/api/boards/${S.board.id}/nodes/${n.id}`, { method: 'PATCH', body })); }
+function editNode(n, isNew = false, type = n?.type) {
+  const onSave = async ({ config, title }) => {
+    if (isNew) {
+      // placed by the server in its column (signals | triggers | actions), on the next free row
+      const r = await api(`/api/boards/${S.board.id}/nodes`, { method: 'POST', body: { type, config, title } });
+      setBoard(r.board);
+      requestAnimationFrame(() => view.fit());
+    } else await patchNode(n, { config, title: title || undefined });
+  };
+  if (type === 'signal') editSignal(n, { kinds: S.meta.signalKinds, onSave, isNew });
+  if (type === 'trigger') editTrigger(n, { onSave, isNew });
+  if (type === 'action') editAction(n, { accounts: S.state.accounts, board: S.board, onSave, isNew, onRun: () => runAction(n) });
+}
+async function runAction(n) {
+  const acct = S.state.accounts.find((a) => a.id === (n.config.accountId || S.board.accountId));
+  const real = acct && acct.platform !== 'paper';
+  if (!(await confirmBox('Run this action now?', `${n.title} on ${acct?.name || 'Paper trading'}${real ? ' — this account may use real money.' : ' (simulated).'}`, 'Run now', real))) return;
+  try { const r = await api(`/api/boards/${S.board.id}/nodes/${n.id}/run`, { method: 'POST' }); setBoard(r.board); toast(r.board.nodes.find((x) => x.id === n.id)?.state?.result || 'Done'); if (S.tab === 'plays') loadPlays(); }
+  catch (e) { toast(e.message, true); setBoard(await api('/api/boards/' + S.board.id)); }
+}
+
+// ------------------------------------------------------------------ events
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-act]');
+  if (!t) return;
+  const act = t.dataset.act;
+  try {
+    switch (act) {
+      case 'toggle-side': $('#app').classList.toggle('side-hidden'); break;
+      case 'new-board': await newBoard(); break;
+      case 'open-board': await openBoard(t.dataset.id); break;
+      case 'settings': openSettings(S, async () => { await refreshState(); if (S.board) view.render(); }); break;
+      case 'tab':
+        S.tab = t.dataset.tab;
+        $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
+        $('#chat').hidden = S.tab !== 'chat'; $('#plays').hidden = S.tab !== 'plays';
+        if (S.tab === 'plays') { renderPlays(); loadPlays(); }
+        break;
+      case 'toggle-run': await toggleRun(); break;
+      case 'account-menu': accountMenu(t); break;
+      case 'add': editNode(null, true, t.dataset.type); break;
+      case 'test-run': {
+        t.disabled = true; t.textContent = 'Testing…';
+        try { const r = await api(`/api/boards/${S.board.id}/test`, { method: 'POST' }); showTest(r); } finally { t.disabled = false; t.textContent = 'Test run'; }
+        break;
+      }
+      case 'zoom-in': view.zoom(1.2); break;
+      case 'zoom-out': view.zoom(1 / 1.2); break;
+      case 'zoom-fit': view.fit(); break;
+      case 'example': $('#composer-input').value = t.textContent; $('#composer-input').focus(); break;
+      case 'edit-node': editNode(nodeOf(t)); break;
+      case 'dup-node': setBoard(await api(`/api/boards/${S.board.id}/nodes/${nodeOf(t).id}/duplicate`, { method: 'POST' })); break;
+      case 'del-node': {
+        const n = nodeOf(t);
+        if (await confirmBox('Delete this block?', `“${n.title}” and its links are removed.`, 'Delete', true)) setBoard(await api(`/api/boards/${S.board.id}/nodes/${n.id}`, { method: 'DELETE' }));
+        break;
+      }
+      case 'toggle-logic': { const n = nodeOf(t); await patchNode(n, { config: { logic: n.config.logic === 'any' ? 'all' : 'any' } }); break; }
+      case 'trigger-mode': {
+        const n = nodeOf(t);
+        if (t.dataset.mode === 'schedule' && n.config.mode !== 'schedule') return editNode({ ...n, config: { ...n.config, mode: 'schedule', schedule: n.config.schedule || { everyMinutes: 1440 } } });
+        await patchNode(n, { config: { mode: t.dataset.mode === n.config.mode ? 'once' : t.dataset.mode }, resetState: true });
+        break;
+      }
+      case 'trigger-time': editNode(nodeOf(t)); break;
+      case 'rearm': setBoard(await api(`/api/boards/${S.board.id}/nodes/${nodeOf(t).id}/reset`, { method: 'POST' })); break;
+      case 'amount-unit': { const n = nodeOf(t); await patchNode(n, { config: { amount: { type: n.config.amount.type === 'usd' ? 'pct' : 'usd', value: n.config.amount.type === 'usd' ? 10 : 100 } } }); break; }
+      case 'range': {
+        const n = nodeOf(t);
+        S.ranges[n.id] = t.dataset.range;
+        view.html.delete(n.id);
+        view.render();
+        break;
+      }
+      case 'close-pos': {
+        if (!(await confirmBox('Close this position?', 'A market order closes it now.', 'Close position', true))) return;
+        await api(`/api/positions/${t.dataset.id}/close`, { method: 'POST' });
+        await loadPlays();
+        setBoard(await api('/api/boards/' + S.board.id));
+        break;
+      }
+    }
+  } catch (err) { toast(err.message, true); }
+});
+
+// inline edits on action cards (amount, stop, take, leverage)
+$('#nodes').addEventListener('change', async (e) => {
+  const f = e.target.dataset.field;
+  if (!f) return;
+  const n = nodeOf(e.target);
+  const v = e.target.value.trim();
+  const cfg = {};
+  if (f === 'amount') cfg.amount = { ...n.config.amount, value: Number(v) || 0 };
+  else if (f === 'leverage') cfg.leverage = Number(v);
+  else cfg[f] = v === '' ? null : Math.abs(Number(v));
+  e.target.blur();
+  try { await patchNode(n, { config: cfg }); } catch (err) { toast(err.message, true); }
+});
+$('#nodes').addEventListener('input', (e) => { if (e.target.type === 'range') e.target.nextElementSibling.textContent = e.target.value + '×'; });
+$('#nodes').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.classList.contains('inline')) e.target.blur(); });
+$('#nodes').addEventListener('dblclick', (e) => { const n = e.target.closest('.node'); if (n && !e.target.closest('input,button')) editNode(nodeOf(n)); });
+
+$('#composer').addEventListener('submit', (e) => { e.preventDefault(); send($('#composer-input').value); });
+$('#composer-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(e.target.value); } });
+$('#board-name').addEventListener('change', async (e) => { setBoard(await api('/api/boards/' + S.board.id, { method: 'PATCH', body: { name: e.target.value } })); refreshState(); });
+$('#board-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+window.addEventListener('popstate', () => { const m = location.pathname.match(/^\/board\/([^/]+)/); if (m) openBoard(m[1], false); });
+
+async function toggleRun() {
+  const b = S.board;
+  const on = b.status !== 'on';
+  if (on) {
+    if (!b.nodes.some((n) => n.type === 'action')) return toast('Add an action first', true);
+    const acct = S.state.accounts.find((a) => a.id === b.accountId) || S.state.accounts[0];
+    const accountIds = new Set([b.accountId, ...b.nodes.filter((n) => n.config.accountId).map((n) => n.config.accountId)]);
+    const real = [...accountIds].map((id) => S.state.accounts.find((a) => a.id === id)).filter((a) => a && a.platform !== 'paper');
+    if (real.length) {
+      const live = S.state.settings.liveTrading;
+      const ok = await confirmBox('Turn this board on?', live ? `It can place real orders on ${real.map((a) => a.name).join(', ')} when it fires (limits: $${S.state.settings.maxOrderUsd} per order, ${S.state.settings.maxLeverage}× max).` : `Live trading is off in Settings, so on ${real.map((a) => a.name).join(', ')} it only logs what it would do. Testnet and demo accounts trade normally.`, 'Turn on', live);
+      if (!ok) return;
+    } else void acct;
+  }
+  setBoard(await api('/api/boards/' + b.id, { method: 'PATCH', body: { status: on ? 'on' : 'off' } }));
+  refreshState();
+  toast(on ? 'Board on: watching signals' : 'Board off');
+}
+
+function accountMenu(anchor) {
+  const items = [{ lbl: 'This board trades on' }, ...S.state.accounts.map((a) => ({ label: (a.id === S.board.accountId ? '✓ ' : '   ') + a.name, act: 'use:' + a.id })), { sep: true }, { label: 'Connect an account…', act: 'manage' }];
+  menu(anchor, items, async (act) => {
+    if (act === 'manage') return openSettings(S, refreshState, 'accounts');
+    const id = act.slice(4);
+    if ((S.board.positions || []).length && !(await confirmBox('Change account?', 'Open positions stay on the old account and are still watched.', 'Change'))) return;
+    setBoard(await api('/api/boards/' + S.board.id, { method: 'PATCH', body: { accountId: id } }));
+    refreshState();
+  });
+}
+
+function showTest(r) {
+  const lines = r.report.signals.map((s) => `<div class="cond"><div class="ring ${s.value ? 'yes' : ''}"></div><div><b>${esc(s.title)}</b><br>${esc(s.error || s.detail || '')}${(s.checked || []).length ? `<div class="result">${s.checked.map((c) => `${c.match ? '✅' : '·'} “${esc(c.text.slice(0, 110))}”${c.reason ? ' — ' + esc(c.reason) : ''}`).join('<br>')}</div>` : ''}</div></div>`).join('');
+  const trig = r.report.triggers.filter((t) => t.fire).length;
+  import('./js/ui.js').then(({ modal }) => modal({ title: 'Test run', wide: true, body: `${lines || '<p class="muted">No signal on this board.</p>'}<p class="muted">${trig ? `${trig} trigger(s) would fire now. Nothing was traded.` : 'No trigger would fire right now. Nothing was traded.'}</p>`, buttons: [{ label: 'OK', act: 'close', kind: 'primary' }] }));
+}
+
+function events() {
+  const es = new EventSource('/api/events');
+  es.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    if (ev.type === 'board' && ev.board.id === S.board?.id) {
+      if (S.sending) { S.board.nodes = ev.board.nodes; S.board.positions = ev.board.positions; view.setBoard(S.board); }
+      else setBoard({ ...ev.board, chat: ev.board.chat });
+    }
+    if (ev.type === 'play' && ev.play.boardId === S.board?.id) {
+      if (S.plays) { S.plays.plays.unshift(ev.play); if (S.tab === 'plays') { renderPlays(); if (['order', 'close'].includes(ev.play.type)) loadPlays(); } }
+      if (['order', 'close', 'blocked', 'error'].includes(ev.play.type)) toast(`${ev.play.title}: ${ev.play.text}`, ev.play.type === 'error' || ev.play.type === 'blocked');
+    }
+  };
+  setInterval(() => { view.refreshCharts(); }, 60000);
+  setInterval(() => { if (S.tab === 'plays') loadPlays(); }, 30000);
+}
+
+boot().catch((e) => toast(e.message, true));

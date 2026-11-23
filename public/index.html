@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Tradeboard</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="top">
+      <button class="icon-btn" data-act="toggle-side" title="Show or hide boards" aria-label="Show or hide boards">
+        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M7.5 3.5v13"/></svg>
+      </button>
+      <a class="brand" href="/">Tradeboard</a>
+      <input id="board-name" class="board-name" aria-label="Board name" spellcheck="false" maxlength="80">
+      <div class="top-spacer"></div>
+      <button id="account-btn" class="btn" data-act="account-menu" title="Trading account of this board"></button>
+      <button id="run-btn" class="run" data-act="toggle-run" role="switch" aria-checked="false"><span class="dot"></span><span class="label">Off</span></button>
+      <button class="icon-btn" data-act="settings" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="2.6"/><path d="M10 1.8v2.4M10 15.8v2.4M18.2 10h-2.4M4.2 10H1.8M15.8 4.2l-1.7 1.7M5.9 14.1l-1.7 1.7M15.8 15.8l-1.7-1.7M5.9 5.9 4.2 4.2"/></svg>
+      </button>
+    </header>
+    <aside class="side" id="side">
+      <button class="side-new" data-act="new-board"><span>+</span> New board</button>
+      <div class="side-label">Recents</div>
+      <nav id="recents" class="recents"></nav>
+      <div class="side-foot">
+        <button class="side-link" data-act="settings">Settings</button>
+      </div>
+    </aside>
+    <section class="left">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-act="tab" data-tab="chat" role="tab">Chat</button>
+        <button class="tab" data-act="tab" data-tab="plays" role="tab">Plays <span id="plays-count" class="count"></span></button>
+      </div>
+      <div id="chat" class="chat"></div>
+      <div id="plays" class="plays" hidden></div>
+      <form id="composer" class="composer">
+        <textarea id="composer-input" rows="2" placeholder="Describe a trade, or what to change" aria-label="Message"></textarea>
+        <button type="submit" class="send" id="send-btn">Send</button>
+      </form>
+    </section>
+    <main class="canvas" id="canvas">
+      <div class="toolbar">
+        <button class="btn" data-act="add" data-type="signal">+ Signal</button>
+        <button class="btn" data-act="add" data-type="trigger">+ Trigger</button>
+        <button class="btn" data-act="add" data-type="action">+ Action</button>
+        <span class="toolbar-gap"></span>
+        <button class="btn ghost" data-act="test-run" title="Check every signal now, without trading">Test run</button>
+      </div>
+      <div id="viewport" class="viewport">
+        <div id="world" class="world">
+          <svg id="edges" class="edges" width="20000" height="20000"></svg>
+          <div id="nodes"></div>
+        </div>
+        <div id="empty" class="empty" hidden>
+          <h2>Describe a trade</h2>
+          <p>Type it in the chat, for example:</p>
+          <button class="example" data-act="example">When BTC drops 5% in a day, buy $200 of BTC</button>
+          <button class="example" data-act="example">Every Monday at 9:00, buy $100 of ETH</button>
+          <button class="example" data-act="example">When RSI on SOL 4h goes below 30, open a $500 long at 3x with a 4% stop</button>
+          <button class="example" data-act="example">When @elonmusk posts that he is buying Dogecoin, buy $300 of DOGE</button>
+          <p class="muted">Or build it yourself with + Signal, + Trigger and + Action.</p>
+        </div>
+      </div>
+      <div class="zoom">
+        <button data-act="zoom-in" aria-label="Zoom in">+</button>
+        <button data-act="zoom-out" aria-label="Zoom out">−</button>
+        <button data-act="zoom-fit" aria-label="Fit the board"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg></button>
+      </div>
+    </main>
+  </div>
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

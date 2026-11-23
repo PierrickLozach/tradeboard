@@ -1,0 +1,175 @@
+// Board model: node defaults, validation of what the AI or the browser sends, layout, titles.
+import { uid } from './store.js';
+import { SIGNAL_KINDS } from './signals/index.js';
+import { resolveAsset } from './market/index.js';
+
+const num = (v, d = null) => (v === '' || v == null || !isFinite(Number(v)) ? d : Number(v));
+const str = (v, max = 500) => (v == null ? '' : String(v).slice(0, max));
+const pick = (v, list, d) => (list.includes(v) ? v : d);
+
+export function normalizeSignal(c = {}) {
+  const kind = pick(c.kind, Object.keys(SIGNAL_KINDS), 'price');
+  const o = { kind };
+  if (['price', 'change', 'indicator'].includes(kind)) {
+    o.asset = str(c.asset || 'BTC', 20);
+    if (c.market) o.market = pick(c.market, ['crypto', 'stock', 'forex', 'commodity', 'index'], undefined);
+  }
+  if (kind === 'price') { o.op = pick(c.op, ['above', 'below', 'crosses_above', 'crosses_below'], 'above'); o.value = num(c.value, 0); }
+  if (kind === 'change') { o.direction = pick(c.direction, ['up', 'down', 'either'], num(c.pct, 0) < 0 ? 'down' : 'up'); o.pct = Math.abs(num(c.pct, 5)); o.window = pick(c.window, ['15m', '1h', '4h', '24h', '7d', '30d'], '24h'); }
+  if (kind === 'indicator') {
+    o.indicator = pick(c.indicator, ['rsi', 'sma', 'ema', 'sma_cross', 'ema_cross'], 'rsi');
+    o.timeframe = pick(c.timeframe, ['1m', '5m', '15m', '30m', '1h', '4h', '1d'], '1h');
+    o.op = pick(c.op, ['above', 'below', 'crosses_above', 'crosses_below'], o.indicator === 'rsi' ? 'below' : o.indicator.endsWith('cross') ? 'crosses_above' : 'above');
+    if (o.indicator === 'rsi') { o.period = num(c.period, 14); o.value = num(c.value, 30); }
+    else if (o.indicator.endsWith('cross')) { o.fast = num(c.fast, 20); o.slow = num(c.slow, 50); }
+    else o.period = num(c.period, 50);
+  }
+  if (kind === 'x') { o.handle = str(c.handle, 30).replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, ''); o.statement = str(c.statement); }
+  if (kind === 'rss') { o.url = str(c.url, 1000); o.statement = str(c.statement); }
+  if (kind === 'news') { o.query = str(c.query, 200); o.statement = str(c.statement); }
+  if (kind === 'webhook') { o.statement = str(c.statement); o.token = /^[a-z0-9]{12,40}$/.test(c.token || '') ? c.token : uid().padEnd(12, '0') + uid(); }
+  if (kind === 'time') o.at = isNaN(Date.parse(c.at)) ? new Date(Date.now() + 36e5).toISOString() : new Date(c.at).toISOString();
+  if (Array.isArray(c.keywords)) o.keywords = c.keywords.map((k) => str(k, 60)).filter(Boolean).slice(0, 8);
+  if (num(c.everySeconds)) o.everySeconds = Math.max(30, num(c.everySeconds));
+  return o;
+}
+
+export function normalizeTrigger(c = {}) {
+  const o = { logic: pick(c.logic, ['all', 'any'], 'all'), mode: pick(c.mode, ['once', 'every', 'schedule'], 'once') };
+  if (c.from && !isNaN(Date.parse(c.from))) o.from = new Date(c.from).toISOString();
+  if (c.until && !isNaN(Date.parse(c.until))) o.until = new Date(c.until).toISOString();
+  if (o.mode === 'every') o.cooldownMinutes = Math.max(0, num(c.cooldownMinutes, 60));
+  if (o.mode === 'schedule') {
+    const s = c.schedule || {};
+    o.schedule = s.time ? { time: /^\d{1,2}:\d{2}$/.test(s.time) ? s.time : '09:00', days: Array.isArray(s.days) && s.days.length ? s.days.map(Number).filter((d) => d >= 0 && d <= 6) : [0, 1, 2, 3, 4, 5, 6] } : { everyMinutes: Math.max(1, num(s.everyMinutes, 1440)) };
+  }
+  if (num(c.maxFires)) o.maxFires = Math.max(1, num(c.maxFires));
+  return o;
+}
+
+export function normalizeAction(c = {}) {
+  const kind = pick(c.kind, ['trade', 'close', 'notify'], 'trade');
+  const o = { kind };
+  if (kind === 'notify') { o.url = str(c.url, 1000); o.message = str(c.message, 1000); return o; }
+  o.asset = str(c.asset || 'BTC', 20);
+  if (c.market) o.market = pick(c.market, ['crypto', 'stock', 'forex', 'commodity', 'index'], undefined);
+  if (c.accountId) o.accountId = str(c.accountId, 40);
+  if (kind === 'close') { o.side = pick(c.side, ['long', 'short', 'any'], 'any'); o.fraction = Math.min(100, Math.max(1, num(c.fraction, 100))); return o; }
+  o.side = pick(c.side, ['long', 'short', 'buy', 'sell'], 'long');
+  const amt = c.amount || {};
+  o.amount = { type: pick(amt.type, ['usd', 'pct'], 'usd'), value: Math.max(0, num(amt.value, num(c.usd, 100))) };
+  o.leverage = ['buy', 'sell'].includes(o.side) ? 1 : Math.min(125, Math.max(1, num(c.leverage, 1)));
+  o.stopLossPct = num(c.stopLossPct) != null ? Math.abs(num(c.stopLossPct)) : null;
+  o.takeProfitPct = num(c.takeProfitPct) != null ? Math.abs(num(c.takeProfitPct)) : null;
+  o.trailingStopPct = num(c.trailingStopPct) != null ? Math.abs(num(c.trailingStopPct)) : null;
+  o.takeProfitSteps = Array.isArray(c.takeProfitSteps) ? c.takeProfitSteps.map((s) => ({ pct: Math.abs(num(s.pct, 5)), sizePct: Math.min(100, Math.max(1, num(s.sizePct, 50))) })).slice(0, 6) : [];
+  return o;
+}
+
+const NORM = { signal: normalizeSignal, trigger: normalizeTrigger, action: normalizeAction };
+
+export function normalizeNode(n, old) {
+  const type = pick(n.type, ['signal', 'trigger', 'action'], null);
+  if (!type) throw new Error('node type must be signal, trigger or action');
+  const config = NORM[type]({ ...(old?.config || {}), ...(n.config || {}) });
+  if (config.asset) resolveAsset(config.asset, config.market); // throws on empty
+  const sameConfig = old && JSON.stringify(old.config) === JSON.stringify(config);
+  return {
+    id: /^[a-z0-9_-]{1,40}$/i.test(n.id || '') ? n.id : uid(type[0] + '_'),
+    type,
+    title: str(n.title, 160) || autoTitle(type, config),
+    x: num(n.x, old?.x ?? null), y: num(n.y, old?.y ?? null),
+    config,
+    state: sameConfig ? old.state || {} : { ...(old?.state?.inbox ? { inbox: old.state.inbox } : {}) }
+  };
+}
+
+// Replace a board's nodes/edges with a proposal (from the AI or the editor), keeping
+// state and positions of nodes that did not change.
+export function applyGraph(board, graph) {
+  const byId = new Map(board.nodes.map((n) => [n.id, n]));
+  const rename = new Map();
+  const nodes = (graph.nodes || []).slice(0, 60).map((n) => { const out = normalizeNode(n, byId.get(n.id)); if (n.id != null && out.id !== n.id) rename.set(String(n.id), out.id); return out; });
+  const seenIds = new Set();
+  for (const n of nodes) { if (seenIds.has(n.id)) { const id = uid(n.type[0] + '_'); n.id = id; } seenIds.add(n.id); }
+  const ids = new Set(nodes.map((n) => n.id));
+  const type = new Map(nodes.map((n) => [n.id, n.type]));
+  const ok = (a, b) => (type.get(a) === 'signal' && type.get(b) === 'trigger') || (type.get(a) === 'trigger' && type.get(b) === 'action');
+  const seen = new Set();
+  const edges = [];
+  for (const raw of graph.edges || []) {
+    const e = { from: rename.get(String(raw.from)) || raw.from, to: rename.get(String(raw.to)) || raw.to };
+    if (!ids.has(e.from) || !ids.has(e.to) || !ok(e.from, e.to)) continue;
+    const k = e.from + '>' + e.to;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    edges.push({ id: 'e_' + e.from + '_' + e.to, from: e.from, to: e.to });
+  }
+  board.nodes = nodes;
+  board.edges = edges;
+  layout(board);
+  return board;
+}
+
+// Columns: signals | triggers | actions, rows follow the edges
+export function layout(board, force = false) {
+  const col = { signal: 380, trigger: 760, action: 1140 };
+  const W = { signal: 290, trigger: 350, action: 330 };
+  void W;
+  const placed = board.nodes.filter((n) => !force && n.x != null && n.y != null);
+  const free = board.nodes.filter((n) => force || n.x == null || n.y == null);
+  if (!free.length) return board;
+  const rowOf = new Map();
+  let row = 0;
+  for (const t of board.nodes.filter((n) => n.type === 'trigger')) {
+    const ins = board.edges.filter((e) => e.to === t.id).map((e) => e.from);
+    const outs = board.edges.filter((e) => e.from === t.id).map((e) => e.to);
+    const start = row;
+    rowOf.set(t.id, start);
+    ins.forEach((s, i) => { if (!rowOf.has(s)) rowOf.set(s, start + i); });
+    outs.forEach((a, i) => { if (!rowOf.has(a)) rowOf.set(a, start + i); });
+    row = start + Math.max(1, ins.length, outs.length);
+  }
+  const used = { signal: new Set(), trigger: new Set(), action: new Set() };
+  for (const n of placed) used[n.type].add(Math.round((n.y - 200) / 300));
+  for (const n of free) {
+    let r = rowOf.get(n.id) ?? 0;
+    while (used[n.type].has(r)) r++;
+    used[n.type].add(r);
+    n.x = col[n.type] - 340;
+    n.y = 200 + r * (n.type === 'action' ? 470 : 300);
+  }
+  // keep actions (tall cards) from overlapping
+  const acts = board.nodes.filter((n) => n.type === 'action').sort((a, b) => a.y - b.y);
+  for (let i = 1; i < acts.length; i++) if (acts[i].x === acts[i - 1].x && acts[i].y < acts[i - 1].y + 450) acts[i].y = acts[i - 1].y + 450;
+  return board;
+}
+
+const sideWord = { long: 'Long', short: 'Short', buy: 'Buy', sell: 'Sell' };
+export function autoTitle(type, c) {
+  if (type === 'signal') {
+    switch (c.kind) {
+      case 'price': return `${c.asset} ${c.op.replace('_', ' ')} ${c.value}`;
+      case 'change': return `${c.asset} ${c.direction === 'down' ? 'drops' : c.direction === 'up' ? 'rises' : 'moves'} ${c.pct}% in ${c.window}`;
+      case 'indicator': return c.indicator === 'rsi' ? `${c.asset} RSI ${c.op} ${c.value} (${c.timeframe})` : `${c.asset} ${c.indicator.toUpperCase().replace('_', ' ')} (${c.timeframe})`;
+      case 'x': return c.statement || `New post from @${c.handle}`;
+      case 'news': return c.statement || `News about ${c.query}`;
+      case 'rss': return c.statement || 'New item in feed';
+      case 'webhook': return c.statement || 'Webhook received';
+      case 'time': return 'At ' + new Date(c.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+    }
+  }
+  if (type === 'trigger') return c.mode === 'schedule' ? 'On a schedule' : c.mode === 'every' ? 'Every time this is true' : 'Once, when this is true';
+  if (c.kind === 'notify') return 'Send a notification';
+  if (c.kind === 'close') return `Close ${c.asset} position`;
+  return `${sideWord[c.side]} ${c.asset}`;
+}
+
+export function newBoard(name = 'New board') {
+  return { id: uid('b_'), name, status: 'off', accountId: 'paper', createdAt: Date.now(), updatedAt: Date.now(), nodes: [], edges: [], chat: [] };
+}
+
+// Compact text of a board for the AI (no runtime state)
+export function boardForAI(board) {
+  return JSON.stringify({ name: board.name, status: board.status, nodes: board.nodes.map((n) => ({ id: n.id, type: n.type, title: n.title, config: n.config })), edges: board.edges.map((e) => ({ from: e.from, to: e.to })) });
+}
