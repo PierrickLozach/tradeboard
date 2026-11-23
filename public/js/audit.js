@@ -36,7 +36,7 @@ export async function openAudit(opts = {}) {
     body: `<div class="au">
       <div class="au-bar">
         ${bt ? '' : `<select class="au-scope" aria-label="Which board"><option value="${esc(board?.id || '')}">${esc(board ? 'This board' : 'All boards')}</option>${board ? '<option value="">All boards</option>' : ''}</select>`}
-        <select class="au-node" aria-label="Which block"><option value="">All blocks</option>${(board?.nodes || []).map((n) => `<option value="${esc(n.id)}" ${n.id === f.node ? 'selected' : ''}>${esc(n.type[0].toUpperCase() + n.type.slice(1))}: ${esc(n.title)}</option>`).join('')}</select>
+        <select class="au-node" aria-label="Which block"><option value="">All blocks</option>${[...(board?.nodes || [])].sort((a, b) => ['signal', 'trigger', 'action'].indexOf(a.type) - ['signal', 'trigger', 'action'].indexOf(b.type) || a.title.localeCompare(b.title, 'en', { sensitivity: 'base' })).map((n) => `<option value="${esc(n.id)}" ${n.id === f.node ? 'selected' : ''}>${esc(n.type[0].toUpperCase() + n.type.slice(1))}: ${esc(n.title)}</option>`).join('')}</select>
         <div class="pk-pills au-show" role="radiogroup" aria-label="How much to show">${SHOW.map(([v, l, h]) => `<button type="button" class="pk-pill ${v === f.level ? 'on' : ''}" data-level="${v}" title="${esc(h)}">${l}</button>`).join('')}</div>
         <input class="au-q" type="search" placeholder="Search" aria-label="Search the trail" spellcheck="false">
         ${bt ? '' : `<select class="au-period" aria-label="Period">${PERIODS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>`}

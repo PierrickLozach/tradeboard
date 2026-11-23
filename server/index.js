@@ -219,7 +219,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     hosted: !!process.env.TB_SYNC_URL,
     boards: db.boards.map(boardSummary).sort((a, b) => b.updatedAt - a.updatedAt),
     providers: db.providers.map(publicProvider),
-    accounts: [{ ...PAPER_ACCOUNT, secrets: {} }, ...db.accounts.map(publicAccount)],
+    accounts: [{ ...PAPER_ACCOUNT, secrets: {} }, ...db.accounts.map(publicAccount).sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }))],
     settings: publicSettings()
   })));
   function publicSettings() {

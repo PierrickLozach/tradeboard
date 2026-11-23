@@ -10,8 +10,10 @@ const inp = (name, label, value, { showIf, ph = '', type = 'text', hint = '' } =
 const localDT = (iso) => { if (!iso) return ''; const d = new Date(iso); if (isNaN(d)) return ''; const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
 const fromLocal = (v) => (v ? new Date(v).toISOString() : undefined);
 const numOrNull = (v) => (v === '' || v == null ? null : Number(v));
+// same groups and order as the tabs of the + Signal picker
+const KIND_GROUPS = [['Market', ['price', 'change', 'indicator']], ['Company reports', ['earnings', 'earnings_call']], ['News', ['news', 'rss']], ['Social media', ['x', 'instagram', 'telegram']], ['Prediction markets', ['odds']], ['Other', ['webhook', 'time']]];
 const OPS = [['above', 'is above'], ['below', 'is below'], ['crosses_above', 'crosses above'], ['crosses_below', 'crosses below']];
-const MARKETS = [['', 'Detect'], ['crypto', 'Crypto'], ['stock', 'Stock / ETF'], ['forex', 'Forex'], ['commodity', 'Commodity'], ['index', 'Index']];
+const MARKETS = [['', 'Detect'], ['commodity', 'Commodity'], ['crypto', 'Crypto'], ['forex', 'Forex'], ['index', 'Index'], ['stock', 'Stock / ETF']]; // Detect first, then A→Z
 
 export function editSignal(node, { kinds, onSave, isNew }) {
   const c = node?.config || { kind: 'price', asset: 'BTC', op: 'below', value: '' };
@@ -22,7 +24,7 @@ export function editSignal(node, { kinds, onSave, isNew }) {
   const sideBox = (v, l) => `<label class="check"><input type="checkbox" name="cs_${v}" ${!c.sides || c.sides.includes(v) ? 'checked' : ''}>${l}</label>`;
   const hookUrl = c.token ? `${location.origin}/hooks/${c.token}` : '';
   const body = `
-    ${sel('kind', 'Watch', Object.entries(kinds).map(([k, v]) => [k, v.label]), c.kind)}
+    <label class="field"><span>Watch</span><select name="kind">${KIND_GROUPS.map(([g, ks]) => { const opts = ks.filter((k) => kinds[k]).map((k) => [k, kinds[k].label]).sort((a, b) => a[1].localeCompare(b[1])); return opts.length ? `<optgroup label="${g}">${opts.map(([k, l]) => `<option value="${k}" ${k === c.kind ? 'selected' : ''}>${esc(l)}</option>`).join('')}</optgroup>` : ''; }).join('')}${Object.keys(kinds).filter((k) => !KIND_GROUPS.some(([, ks]) => ks.includes(k))).map((k) => `<option value="${k}" ${k === c.kind ? 'selected' : ''}>${esc(kinds[k].label)}</option>`).join('')}</select></label>
     <div class="grid2">
       ${inp('asset', 'Asset', c.asset, { showIf: K(['price', 'change', 'indicator']), ph: 'BTC, ETH, AAPL, EUR/USD, gold' })}
       ${sel('market', 'Market', MARKETS, c.market || '', K(['price', 'change', 'indicator']))}
@@ -30,7 +32,7 @@ export function editSignal(node, { kinds, onSave, isNew }) {
     <div class="grid2" data-showif='{"kind":"price"}'>${sel('op', 'Price', OPS, c.op || 'below')}${inp('value', 'Level', c.kind === 'price' ? c.value : '', { ph: '60000', type: 'number' })}</div>
     <div class="grid3" data-showif='{"kind":"change"}'>${sel('direction', 'Direction', [['down', 'Falls'], ['up', 'Rises'], ['either', 'Moves either way']], c.direction || 'down')}${inp('pct', 'By (%)', c.pct ?? 5, { type: 'number' })}${sel('window', 'Within', [['15m', '15 min'], ['1h', '1 hour'], ['4h', '4 hours'], ['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']], c.window || '24h')}</div>
     <div data-showif='{"kind":"indicator"}' class="grid3">
-      ${sel('indicator', 'Indicator', [['rsi', 'RSI'], ['sma', 'Price vs SMA'], ['ema', 'Price vs EMA'], ['sma_cross', 'SMA cross'], ['ema_cross', 'EMA cross']], c.indicator || 'rsi')}
+      ${sel('indicator', 'Indicator', [['rsi', 'RSI'], ['ema', 'Price vs EMA'], ['sma', 'Price vs SMA'], ['ema_cross', 'EMA cross'], ['sma_cross', 'SMA cross']], c.indicator || 'rsi')}
       ${sel('timeframe', 'Candles', ['1m', '5m', '15m', '30m', '1h', '4h', '1d'].map((x) => [x, x]), c.timeframe || '1h')}
       ${sel('iop', 'Condition', OPS, c.kind === 'indicator' ? c.op : 'below')}
       ${inp('period', 'Period', c.period ?? 14, { type: 'number', showIf: { indicator: ['rsi', 'sma', 'ema'] } })}
@@ -124,7 +126,7 @@ export function editTrigger(node, { onSave, isNew }) {
       ${sel('freq', 'Repeat', [['minutes', 'Every few minutes'], ['hourly', 'Every hour'], ['daily', 'Every day'], ['weekdays', 'Every weekday'], ['weekly', 'Every week'], ['monthly', 'Every month']], freq)}
       ${inp('every', 'Every (minutes)', sc.every || sc.everyMinutes || 15, { type: 'number', showIf: { freq: 'minutes' } })}
       ${inp('minute', 'At minute', sc.minute ?? 0, { type: 'number', showIf: { freq: 'hourly' } })}
-      ${sel('weekday', 'On', DAYS.map((d, i) => [String(i), d]), String(sc.weekday ?? 1), { freq: 'weekly' })}
+      ${sel('weekday', 'On', [1, 2, 3, 4, 5, 6, 0].map((i) => [String(i), DAYS[i]]), String(sc.weekday ?? 1), { freq: 'weekly' })}
       ${inp('monthday', 'On day', sc.monthday ?? 1, { type: 'number', showIf: { freq: 'monthly' } })}
       ${inp('time', 'At', sc.time || '09:00', { type: 'time', showIf: { freq: ['daily', 'weekdays', 'weekly', 'monthly'] } })}
     </div>
@@ -161,7 +163,7 @@ export function editAction(node, { accounts, board, onSave, onRun, isNew }) {
     ${sel('kind', 'Do', [['trade', 'Buy, sell, long or short'], ['option', 'Buy an option (call or put)'], ['follow', 'Follow the trade call from the post'], ['close', 'Close a position'], ['close_all', 'Close all'], ['notify', 'Send a notification']], c.kind)}
     <div data-showif='{"kind":"option"}' class="list">
       <div class="grid3">${inp('oasset', 'Underlying', c.kind === 'option' ? c.asset : 'SPY', { ph: 'AAPL, SPY, ^GSPC, BTC' })}${sel('right', 'Type', [['call', 'Call'], ['put', 'Put']], c.right || 'call')}${inp('expiryDays', 'Expires in about (days)', c.expiryDays ?? 30, { type: 'number' })}</div>
-      <div class="grid3">${sel('strikeMode', 'Strike', [['atm', 'At the money'], ['otm', '% out of the money'], ['itm', '% in the money'], ['delta', 'Delta'], ['fixed', 'Fixed strike']], c.strikeMode || 'atm')}${inp('strikeValue', 'Value', c.strikeValue ?? '', { type: 'number', showIf: { strikeMode: ['otm', 'itm', 'delta', 'fixed'] }, ph: '5 / 0.3 / 350' })}${inp('closeDaysBeforeExpiry', 'Sell before expiry (days)', c.closeDaysBeforeExpiry ?? 1, { type: 'number' })}</div>
+      <div class="grid3">${sel('strikeMode', 'Strike', [['itm', 'In the money (%)'], ['atm', 'At the money'], ['otm', 'Out of the money (%)'], ['delta', 'Delta'], ['fixed', 'Fixed strike']], c.strikeMode || 'atm')}${inp('strikeValue', 'Value', c.strikeValue ?? '', { type: 'number', showIf: { strikeMode: ['otm', 'itm', 'delta', 'fixed'] }, ph: '5 / 0.3 / 350' })}${inp('closeDaysBeforeExpiry', 'Sell before expiry (days)', c.closeDaysBeforeExpiry ?? 1, { type: 'number' })}</div>
       <div class="grid3">${inp('oamount', 'Amount', c.kind === 'option' ? c.amount?.value : 500, { type: 'number' })}${sel('oamountType', 'In', [['usd', 'Dollars of premium'], ['contracts', 'Contracts']], c.kind === 'option' ? c.amount?.type : 'usd')}<span></span></div>
       <div class="grid2">${inp('otp', 'Take profit (+% of premium)', c.kind === 'option' ? c.takeProfitPct ?? '' : 50, { type: 'number', ph: 'none' })}${inp('osl', 'Stop (−% of premium)', c.kind === 'option' ? c.stopLossPct ?? '' : 50, { type: 'number', ph: 'none' })}</div>
     </div>

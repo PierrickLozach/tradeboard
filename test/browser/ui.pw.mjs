@@ -136,6 +136,7 @@ try {
   await page.waitForSelector('.msg.assistant:has-text("needs an X source")');
   // how often it checks: 5 min by default, changed on the card, kept
   assert.equal(await page.$eval('.node.signal [data-field=everySeconds] option:checked', (o) => o.textContent), '5 min');
+  assert.deepEqual(await page.$$eval('.node.signal [data-field=everySeconds] option', (os) => os.map((o) => o.textContent)), ['30 s', '1 min', '2 min', '5 min', '10 min', '15 min', '30 min', '1 h'], 'intervals from shortest to longest, the default in its place');
   await page.selectOption('.node.signal [data-field=everySeconds]', '60');
   await page.waitForFunction(() => document.querySelector('.node.signal [data-field=everySeconds]')?.value === '60');
   {

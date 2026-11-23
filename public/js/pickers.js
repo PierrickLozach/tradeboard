@@ -98,7 +98,7 @@ export function signalPicker(S, add) {
           <span data-w="price"><select name="op"><option value="crosses_above">goes above</option><option value="crosses_below">goes below</option><option value="above">is above</option><option value="below">is below</option></select> <input name="value" type="number" step="any" value="${roundNice((a.price || 0) * 1.02) || ''}" aria-label="Price level"></span>
           <span data-w="change" hidden><select name="dir"><option value="down">down</option><option value="up">up</option><option value="either">either way</option></select> by <input name="pct" type="number" step="any" value="5" class="n">% in <select name="window"><option>15m</option><option>1h</option><option>4h</option><option selected>24h</option><option>7d</option><option>30d</option></select></span>
           <span data-w="rsi" hidden><select name="rop"><option value="below">below</option><option value="above">above</option></select> <input name="rv" type="number" value="30" class="n"> on <select name="rtf"><option>15m</option><option selected>1h</option><option>4h</option><option>1d</option></select></span>
-          <span data-w="ma" hidden><select name="mai"><option value="sma_cross">SMA 20 crosses above SMA 50</option><option value="sma_cross_d">SMA 20 crosses below SMA 50</option><option value="ema">price above EMA 50</option><option value="ema_b">price below EMA 50</option></select> on <select name="mtf"><option>1h</option><option>4h</option><option selected>1d</option></select></span>
+          <span data-w="ma" hidden><select name="mai"><option value="ema">price above EMA 50</option><option value="ema_b">price below EMA 50</option><option value="sma_cross">SMA 20 crosses above SMA 50</option><option value="sma_cross_d">SMA 20 crosses below SMA 50</option></select> on <select name="mtf"><option>1h</option><option>4h</option><option selected>1d</option></select></span>
           </div><div class="pk-note">Now ${fmtPrice(a.price)}${a.change != null ? ` · ${a.change >= 0 ? '+' : ''}${Number(a.change).toFixed(2)}% today` : ''}</div>`;
         const show = () => cond.querySelectorAll('[data-w]').forEach((x) => (x.hidden = x.dataset.w !== cond.querySelector('[name=what]').value));
         cond.querySelector('[name=what]').addEventListener('change', show);
@@ -280,7 +280,7 @@ export function triggerPicker(S, add) {
       body.innerHTML = `<div class="pk-row-form"><select name="freq"><option value="minutes">Every few minutes</option><option value="hourly">Every hour</option><option value="daily">Every day</option><option value="weekdays">Every weekday</option><option value="weekly" selected>Every week</option><option value="monthly">Every month</option></select>
         <span data-f="minutes" hidden>every <input name="every" type="number" min="1" value="15" class="n"> min</span>
         <span data-f="hourly" hidden>at minute <input name="minute" type="number" min="0" max="59" value="0" class="n"></span>
-        <span data-f="weekly"><select name="weekday">${DAYS.map((d, i) => `<option value="${i}" ${i === 1 ? 'selected' : ''}>on ${d}</option>`).join('')}</select></span>
+        <span data-f="weekly"><select name="weekday">${[1, 2, 3, 4, 5, 6, 0].map((i) => `<option value="${i}" ${i === 1 ? 'selected' : ''}>on ${DAYS[i]}</option>`).join('')}</select></span>
         <span data-f="monthly" hidden>on day <input name="monthday" type="number" min="1" max="31" value="1" class="n"></span>
         <span data-f="time"><input name="time" type="time" value="09:00"></span></div>`;
       const sync = () => {
@@ -350,7 +350,7 @@ export function actionPicker(S, add) {
     options() {
       body.innerHTML = `${pills('cp', [['call', 'Call'], ['put', 'Put']], 'call')}<div class="pk-assets"></div>
         <div class="pk-row-form"><label class="field"><span>Expiry</span><select name="exp"><option value="d:7">In about a week</option><option value="d:14">In about 2 weeks</option><option value="d:30" selected>In about a month</option><option value="d:60">In about 2 months</option><option value="d:90">In about 3 months</option><option value="d:180">In about 6 months</option></select></label>
-        <label class="field"><span>Strike</span><select name="strike"><option value="atm">At the money</option><option value="otm:5">5% out of the money</option><option value="otm:10">10% out of the money</option><option value="itm:5">5% in the money</option><option value="delta:0.3">Delta 0.30</option><option value="delta:0.5">Delta 0.50</option></select></label>
+        <label class="field"><span>Strike</span><select name="strike"><option value="itm:5">5% in the money</option><option value="atm" selected>At the money</option><option value="otm:5">5% out of the money</option><option value="otm:10">10% out of the money</option><option value="delta:0.5">Delta 0.50</option><option value="delta:0.3">Delta 0.30</option></select></label>
         <label class="field grow"><span>Cash (premium)</span><input name="cash" type="number" min="0" step="any" value="500"></label>
         <label class="field"><span>Take profit (+%)</span><input name="tp" type="number" class="n" value="50"></label><label class="field"><span>Stop (−%)</span><input name="sl" type="number" class="n" value="50"></label></div>
         <div class="pk-note" data-prev></div>`;

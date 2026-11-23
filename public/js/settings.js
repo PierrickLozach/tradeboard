@@ -21,7 +21,7 @@ export function openSettings(S, refresh, tab = 'ai') {
 // ----------------------------------------------------------------- AI
 function aiTab(body, S, again) {
   const ps = S.state.providers, set = S.state.settings;
-  const opts = (sel) => ps.map((p) => `<option value="${p.id}" ${sel === p.id ? 'selected' : ''}>${esc(p.name)} · ${esc(p.model)}</option>`).join('');
+  const opts = (sel) => [...ps].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' })).map((p) => `<option value="${p.id}" ${sel === p.id ? 'selected' : ''}>${esc(p.name)} · ${esc(p.model)}</option>`).join('');
   body.innerHTML = `
     <p class="muted">The chat uses an AI to build boards, and signals on posts and news use it to read each new item. Keys are encrypted on this computer and never shown again.</p>
     <div class="list">${ps.map((p) => `<div class="item"><div class="grow"><div class="n">${esc(p.name)} ${set.defaultProviderId === p.id ? '<span class="badge green">Chat</span>' : ''} ${set.judgeProviderId === p.id ? '<span class="badge">Reads posts</span>' : ''}</div><div class="s">${esc(S.meta.ai.find((c) => c.type === p.type)?.label || p.type)} · ${esc(p.model)}${p.config?.region ? ' · ' + esc(p.config.region) : ''}${p.config?.auth ? ' · ' + esc(p.config.auth) : ''}</div></div>
@@ -41,7 +41,8 @@ function aiTab(body, S, again) {
 }
 
 function providerForm(S, p, done) {
-  const cats = S.meta.ai;
+  // A→Z; "Custom" (any OpenAI-compatible server) last
+  const cats = [...S.meta.ai].sort((a, b) => (a.type === 'custom') - (b.type === 'custom') || a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }));
   let type = p?.type || 'openai';
   const render = (el) => {
     const cat = cats.find((c) => c.type === type);
@@ -137,7 +138,7 @@ function accountForm(S, a, done) {
   };
   modal({
     title: a ? 'Edit account' : 'Connect a trading account',
-    body: `<label class="field"><span>Platform</span><select name="platform" ${a ? 'disabled' : ''}>${S.meta.platforms.filter((p) => p.platform !== 'paper').map((p) => `<option value="${p.platform}" ${p.platform === platform ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label><div id="afields" class="list"></div>
+    body: `<label class="field"><span>Platform</span><select name="platform" ${a ? 'disabled' : ''}>${S.meta.platforms.filter((p) => p.platform !== 'paper').sort((x, y) => x.label.localeCompare(y.label, 'en', { sensitivity: 'base' })).map((p) => `<option value="${p.platform}" ${p.platform === platform ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label><div id="afields" class="list"></div>
       <div class="callout">Use API keys with trading rights only, never withdrawal rights. Start on the testnet or a demo account.</div>`,
     buttons: [{ label: 'Cancel', act: 'cancel' }, { label: 'Save and check', act: 'save', kind: 'primary' }],
     onOpen: (m) => { render(m); m.querySelector('[name=platform]').addEventListener('change', (e) => { platform = e.target.value; render(m); }); },
