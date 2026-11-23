@@ -1,5 +1,5 @@
 // The board canvas: pan, zoom, drag blocks, draw and remove links.
-import { WIDTH, PORT_Y, signalCard, triggerCard, actionCard, loadChart, colorCoins } from './cards.js';
+import { WIDTH, PORT_Y, signalCard, triggerCard, actionCard, loadChart, colorCoins, wireChartHover } from './cards.js';
 
 export class BoardView {
   constructor({ viewport, world, nodesEl, edgesEl, onMove, onConnect, onEdgeClick, ctx }) {
@@ -59,9 +59,9 @@ export class BoardView {
   async #fillChart(el) {
     const key = el.dataset.chart;
     const html = await loadChart(key);
-    for (const c of this.nodesEl.querySelectorAll(`[data-chart="${CSS.escape(key)}"]`)) if (c.innerHTML !== html) c.innerHTML = html;
+    for (const c of this.nodesEl.querySelectorAll(`[data-chart="${CSS.escape(key)}"]`)) { if (c.innerHTML !== html) { c.innerHTML = html; delete c.dataset.hoverWired; } wireChartHover(c); }
   }
-  refreshCharts() { for (const c of this.nodesEl.querySelectorAll('[data-chart]')) loadChart(c.dataset.chart, true).then((h) => { c.innerHTML = h; }); }
+  refreshCharts() { for (const c of this.nodesEl.querySelectorAll('[data-chart]')) loadChart(c.dataset.chart, true).then((h) => { if (c.innerHTML !== h) { c.innerHTML = h; delete c.dataset.hoverWired; } wireChartHover(c); }); }
 
   // the centre of a block's dot, read from the page so lines always meet it, whatever the CSS
   portPos(id, side) {

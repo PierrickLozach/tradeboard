@@ -1,6 +1,7 @@
 // Backtest window: run a board over past days and read what would have happened.
 import { api, modal, esc, toast, money, when } from './ui.js';
 import { openAudit } from './audit.js';
+import { attachHover } from './charthover.js';
 
 const DAYS = [[7, '7 days'], [14, '14 days'], [30, '30 days'], [60, '60 days'], [90, '90 days'], [180, '180 days'], [365, '365 days']];
 let current = null; // { el, jobId }
@@ -160,6 +161,7 @@ async function showResult(el, id) {
     ${r.skipped.length ? `<details class="bt-more"><summary>Not followed, and why (${r.skipped.length})</summary>${r.skipped.map((c) => `<div class="bt-line"><span class="muted">${when(c.at)}</span> ${esc(c.text)}</div>`).join('')}</details>` : ''}
     <details class="bt-more" open><summary>How this was computed</summary><ul class="bt-notes">${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul><p class="muted">Past results do not predict future ones. A backtest cannot see slippage on fast moves, exchange outages or posts deleted since.</p></details>
     <div class="bt-actions"><button class="btn primary" data-rerun title="Same period, posts and AI readings; change the money settings">Re-run…</button><button class="btn" data-again>New backtest</button>${r.auditCount ? `<button class="btn" data-bt-audit>Audit trail (${r.auditCount} events)</button>` : ''}</div>`;
+  wireEquityHover(body.querySelector('.bt-chart'), r);
   body.querySelector('[data-again]').addEventListener('click', () => { body.innerHTML = formHtml(current.board); wireForm(el, current.board); });
   body.querySelector('[data-rerun]').addEventListener('click', () => { body.innerHTML = formHtml(current.board, p); wireForm(el, current.board, p); body.scrollIntoView?.({ block: 'start' }); });
   body.querySelector('[data-bt-audit]')?.addEventListener('click', () => openAudit({ board: current.board, backtest: { id: r.id, title: `${Math.round(p.days)} days${p.label ? ' · ' + p.label : ''}` }, level: 'info' }));
@@ -186,4 +188,34 @@ function equityChart(r) {
       <path d="${line(eq)}" fill="none" class="${eq.at(-1)[1] >= start ? 'up-stroke' : 'down-stroke'}" stroke-width="1.8" vector-effect="non-scaling-stroke"/>
       ${r.trades.map((t) => `<circle cx="${x(Math.min(t1, Math.max(t0, t.openedAt))).toFixed(1)}" cy="${H - 4}" r="3" class="${t.pnl >= 0 ? 'up-fill' : 'down-fill'}"><title>${esc((t.side === 'long' ? 'Long ' : 'Short ') + t.asset)} ${t.pnl >= 0 ? '+' : '−'}$${Math.abs(t.pnl).toFixed(2)}</title></circle>`).join('')}
     </svg><div class="axis"><span>${d(t0)}</span><span>${d((t0 + t1) / 2)}</span><span>${d(t1)}</span></div></div>`;
+}
+
+// hover on the equity chart: the board's value, buy & hold, the gap, and the trades opened or closed around that time
+function wireEquityHover(wrap, r) {
+  const eq = r.equity || [];
+  if (!wrap || eq.length < 2) return;
+  const bm = r.benchmark || [];
+  const start = r.params.startBalance;
+  const all = [...eq.map((x) => x[1]), ...bm.map((x) => x[1])];
+  const min = Math.min(...all), max = Math.max(...all);
+  const H = 180, pad = 8;
+  const y = (v) => pad + (1 - (v - min) / (max - min || 1)) * (H - 2 * pad);
+  const pct = (v) => `${v >= start ? '+' : '−'}${Math.abs(((v - start) / start) * 100).toFixed(2)}%`;
+  const fmt = (v) => `${money(v, 0)} <small class="${v >= start ? 'up' : 'down'}">${pct(v)}</small>`;
+  const asset = r.summary.benchmark?.asset || '';
+  const tradeLine = (t, what) => `<span class="${t.pnl >= 0 ? 'up' : 'down'}">●</span> ${what} ${t.side === 'long' ? 'long' : 'short'} ${esc(t.asset)} ${t.leverage > 1 ? t.leverage + '× ' : ''}${money(t.margin, 0)}${what === 'Closed' ? ` · ${t.pnl >= 0 ? '+' : '−'}${money(Math.abs(t.pnl), 2)}` : ''}`;
+  const marks = [];
+  for (const t of r.trades) { marks.push({ t: t.openedAt, html: tradeLine(t, 'Opened') }); if (t.closedAt) marks.push({ t: t.closedAt, html: tradeLine(t, 'Closed') }); }
+  const bmAt = (t) => { if (!bm.length) return null; let lo = 0, hi = bm.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (bm[m][0] <= t) lo = m; else hi = m; } return Math.abs(bm[lo][0] - t) <= Math.abs(bm[hi][0] - t) ? bm[lo][1] : bm[hi][1]; };
+  const eqAt = (t) => { let best = eq[0]; for (const p of eq) { if (Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p; } return best[1]; };
+  attachHover(wrap, {
+    t0: eq[0][0], t1: eq.at(-1)[0], y,
+    series: [
+      { name: 'This board', points: eq, cls: eq.at(-1)[1] >= start ? 'up' : 'down', fmt },
+      ...(bm.length ? [{ name: `${asset} buy & hold`, points: bm, cls: 'bm', fmt }] : [])
+    ],
+    fmtTime: (t) => new Date(t).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+    extra: (t) => { const b = bmAt(t); if (b == null) return ''; const d = eqAt(t) - b; return `${d >= 0 ? 'Ahead of' : 'Behind'} holding by <b class="${d >= 0 ? 'up' : 'down'}">${money(Math.abs(d), 0)}</b>`; },
+    marks
+  });
 }

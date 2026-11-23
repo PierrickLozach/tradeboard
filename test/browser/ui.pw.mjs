@@ -299,6 +299,16 @@ try {
   await page.waitForSelector('#run-btn.on');
   await tb.engine.tick();
   await page.waitForSelector('.node.action .pos-line:has-text("Open: long")');
+  // the card's price chart: hover shows the price at that time
+  {
+    await page.waitForSelector('.node.action .chart svg[data-hover]');
+    const box = await page.locator('.node.action .chart svg').boundingBox();
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2);
+    await page.mouse.move(box.x + box.width * 0.52, box.y + box.height / 2, { steps: 3 });
+    await page.waitForSelector('.node.action .chart .hv-tip:not([hidden])');
+    assert.match(await page.textContent('.node.action .chart .hv-tip'), /Price\s*\$[\d,.]+\s*[+−][\d.]+%/);
+    await page.mouse.move(5, 5);
+  }
   await page.click('[data-tab=plays]');
   await page.waitForSelector('.pos:has-text("Long BTC")');
   await page.waitForSelector('.play.order');
@@ -543,6 +553,24 @@ try {
     assert.ok(await page.isVisible('.bt-stat:has-text("BTC buy & hold")'));
     assert.ok(await page.isVisible('.bt-table td:has-text("Long BTC")'));
     assert.ok(await page.isVisible('.bt-chart svg path'));
+    // hover: date, the board's value and buy & hold, the dot on the line
+    {
+      const box = await page.locator('.bt-chart svg').boundingBox();
+      await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
+      await page.waitForSelector('.bt-chart .hv-tip:not([hidden])');
+      const tip = await page.textContent('.bt-chart .hv-tip');
+      assert.match(tip, /This board\s*\$[\d,]+/);
+      assert.match(tip, /BTC buy & hold\s*\$[\d,]+/);
+      assert.match(tip, /(Ahead of|Behind) holding by \$[\d,]+/);
+      assert.match(tip, /20\d\d, \d\d:\d\d/, 'the date and time');
+      await page.keyboard.press('Tab'); // focus moves on; keyboard: focus the chart, arrows step
+      await page.locator('.bt-chart svg').focus();
+      await page.keyboard.press('End');
+      const end = await page.textContent('.bt-chart .hv-tip');
+      await page.keyboard.press('Home');
+      assert.notEqual(await page.textContent('.bt-chart .hv-tip'), end, 'Home and End move along the chart');
+      await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
+    }
     await page.screenshot({ path: path.join(OUT, '7-backtest.png') });
     await page.waitForSelector('.bt-past');
     await page.click('[data-bt-audit]');

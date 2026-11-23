@@ -591,3 +591,22 @@ select.inline-select:not([multiple]) { padding: 1px 20px 1px 7px; border-radius:
 
 .bt-offline { display: flex; align-items: center; gap: 8px; font-size: 13px; padding-top: 22px; flex-wrap: wrap; align-self: start; }
 .bt-offline .hint { display: block; width: 100%; padding-left: 24px; margin-top: 2px; font-weight: 400; color: var(--muted); }
+
+/* ---------- chart hover read-out */
+.hoverable svg { cursor: crosshair; touch-action: pan-y; }
+.hoverable svg:focus { outline: none; }
+.hoverable svg:focus-visible { outline: 2px solid var(--blue-line); outline-offset: 2px; border-radius: 4px; }
+.hv-line { stroke: var(--faint2); stroke-width: 1; stroke-dasharray: 3 3; }
+.hv-dot { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; background: var(--surface); border: 2px solid var(--line3); pointer-events: none; z-index: 2; }
+.hv-dot.up { border-color: var(--green); } .hv-dot.down { border-color: var(--red); } .hv-dot.bm { border-color: var(--faint2); }
+.hv-tip { position: absolute; z-index: 3; pointer-events: none; min-width: 190px; max-width: 280px; background: var(--surface); border: 1px solid var(--line2); border-radius: 10px; box-shadow: 0 6px 24px var(--shadow-mid); padding: 8px 10px; font-size: 12px; line-height: 1.45; color: var(--fg3); }
+.hv-tip .h { font-weight: 600; color: var(--fg); margin-bottom: 4px; white-space: nowrap; }
+.hv-tip .r { display: grid; grid-template-columns: 14px 1fr auto; gap: 6px; align-items: baseline; white-space: nowrap; }
+.hv-tip .r b { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.hv-tip .r small { font-weight: 500; margin-left: 4px; }
+.hv-tip .k { width: 12px; height: 0; border-top: 2px solid var(--line3); display: inline-block; transform: translateY(-3px); }
+.hv-tip .k.up { border-top-color: var(--green); } .hv-tip .k.down { border-top-color: var(--red); } .hv-tip .k.bm { border-top: 2px dashed var(--faint2); }
+.hv-tip .x { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
+.hv-tip .m { margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hv-tip .up { color: var(--green); } .hv-tip .down { color: var(--red); }
+.node .chart.hoverable .hv-tip { min-width: 150px; }

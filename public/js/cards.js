@@ -216,6 +216,7 @@ export function actionCard(n, board, ctx) {
 
 // --------------------------------------------------------------- chart
 const chartCache = new Map(); // key -> {at, data, svg}
+export const chartPoints = new Map(); // key -> [[t, price], …] for the hover read-out
 export function chartKey(n) { return `${n.config.asset}|${n.config.market || ''}|${n.state?.range || '1W'}`; }
 function chart(n, ctx) {
   const range = ctx.ranges[n.id] || '1W';
@@ -233,6 +234,7 @@ export async function loadChart(key, force = false) {
   const p = fetch(`/api/market/candles?asset=${encodeURIComponent(asset)}&market=${encodeURIComponent(market)}&range=${range}`).then((r) => r.json()).then((d) => {
     if (d.error) throw new Error(d.error);
     const html = chartHtml(d, range);
+    chartPoints.set(key, d.candles.filter((c) => c[1] != null));
     chartCache.set(key, { at: Date.now(), html });
     return html;
   }).catch((e) => {
@@ -252,17 +254,43 @@ function chartHtml(d, range) {
   const ys = pts.map((p) => p[1]);
   const min = Math.min(...ys), max = Math.max(...ys);
   const W = 280, H = 96, pad = 6;
-  const x = (i) => (i / (pts.length - 1)) * (W - 8);
+  const t0 = pts[0][0], t1 = pts.at(-1)[0];
+  const xt = (t) => ((t - t0) / (t1 - t0 || 1)) * (W - 8);
+  const x = (i) => xt(pts[i][0]);
   const y = (v) => pad + (1 - (v - min) / (max - min || 1)) * (H - 2 * pad);
   const path = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join('');
   const tone = chg >= 0 ? 'up' : 'down';
   const fmtD = (t) => new Date(t).toLocaleString('en-GB', range === '1D' ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short' });
   const mid = pts[Math.floor(pts.length / 2)][0];
   return `<div class="row"><span class="px">${money(last)}</span><span class="chg ${chg >= 0 ? 'up' : 'down'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span><div class="ranges">${rangeBtns(range)}</div></div>
-    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Price over ${range}"><line x1="0" x2="${W}" y1="${y(first).toFixed(1)}" y2="${y(first).toFixed(1)}" class="chart-grid" stroke-dasharray="2 3" stroke-width="1" vector-effect="non-scaling-stroke"/><path d="${path}" fill="none" class="${tone}-stroke" stroke-width="1.4" vector-effect="non-scaling-stroke"/><circle cx="${x(pts.length - 1).toFixed(1)}" cy="${y(pts.at(-1)[1]).toFixed(1)}" r="3" class="${tone}-fill"/></svg>
+    <svg data-hover="${esc(JSON.stringify({ range, first, min, max, pad, H, W, t0, t1 }))}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Price over ${range}"><line x1="0" x2="${W}" y1="${y(first).toFixed(1)}" y2="${y(first).toFixed(1)}" class="chart-grid" stroke-dasharray="2 3" stroke-width="1" vector-effect="non-scaling-stroke"/><path d="${path}" fill="none" class="${tone}-stroke" stroke-width="1.4" vector-effect="non-scaling-stroke"/><circle cx="${x(pts.length - 1).toFixed(1)}" cy="${y(pts.at(-1)[1]).toFixed(1)}" r="3" class="${tone}-fill"/></svg>
     <div class="axis"><span>${fmtD(pts[0][0])}</span><span>${fmtD(mid)}</span><span>${fmtD(pts.at(-1)[0])}</span></div>`;
 }
 
 export function colorCoins(root) {
   for (const c of root.querySelectorAll('.coin[data-coin]')) c.style.background = COIN_COLORS[c.dataset.coin.toUpperCase()] || '#555';
 }
+
+// hover on a card's price chart: the price at that time and the change since the start of the range
+import { attachHover } from './charthover.js';
+export function wireChartHover(el) {
+  const svg = el.querySelector('svg[data-hover]');
+  if (!svg || el.dataset.hoverWired === svg.dataset.hover) return;
+  el.dataset.hoverWired = svg.dataset.hover;
+  const m = JSON.parse(svg.dataset.hover);
+  const pts = chartPoints.get(el.dataset.chart);
+  if (!pts || pts.length < 2) return;
+  const y = (v) => m.pad + (1 - (v - m.min) / (m.max - m.min || 1)) * (m.H - 2 * m.pad);
+  // the svg is drawn over W - 8 units: map times to that width
+  const scaleT1 = m.t0 + ((m.t1 - m.t0) * m.W) / (m.W - 8);
+  // the card is redrawn when its position or price changes: keep the read-out where it was
+  const h = attachHover(el, {
+    onMove: (t) => { if (t == null) hoverAt.delete(el.dataset.chart); else hoverAt.set(el.dataset.chart, t); },
+    t0: m.t0, t1: scaleT1, y,
+    series: [{ name: 'Price', points: pts, cls: pts.at(-1)[1] >= m.first ? 'up' : 'down', fmt: (v) => `${money(v)} <small class="${v >= m.first ? 'up' : 'down'}">${v >= m.first ? '+' : '−'}${Math.abs(((v - m.first) / m.first) * 100).toFixed(2)}%</small>` }],
+    fmtTime: (t) => new Date(t).toLocaleString('en-GB', m.range === '1D' ? { weekday: 'short', hour: '2-digit', minute: '2-digit' } : { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  });
+  const t = hoverAt.get(el.dataset.chart);
+  if (h && t != null && el.matches(':hover')) h.show(t);
+}
+const hoverAt = new Map();
