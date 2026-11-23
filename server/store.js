@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS = {
   judgeProviderId: null,       // optional cheaper provider for judging posts
   marketExchange: 'binance',   // public price data for crypto
   tickSeconds: 15,
+  checkEverySeconds: 300,      // posts and news: how often each signal checks, unless it sets its own
   xSource: null,               // 'xapi' | 'twitterapiio' | 'rss' (null = first one configured)
   xRssTemplate: '',            // e.g. https://rsshub.example.com/twitter/user/{handle}
   secrets: {}                  // sealed: x = {bearerToken, twitterapiKey}

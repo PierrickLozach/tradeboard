@@ -16,10 +16,10 @@ SIGNAL config (field "config"), one of:
   indicator can be "rsi", "sma"/"ema" (price vs moving average, uses "period", op above/below/crosses_*), "sma_cross"/"ema_cross" (uses "fast","slow", op crosses_above = golden cross).
   timeframe: 1m 5m 15m 30m 1h 4h 1d
 - TRADE CALLS from a person or channel (an AI reads every new post and extracts the trades he calls: coin, long/short/close/stop update, entry, stop, targets):
-  {"kind":"x","handle":"DrProfitCrypto","mode":"calls","everySeconds":30}
+  {"kind":"x","handle":"DrProfitCrypto","mode":"calls"}
   {"kind":"telegram","channel":"some_public_channel","mode":"calls"}   (public Telegram channel, t.me/<channel>)
   {"kind":"rss","url":"https://…/feed","mode":"calls"} · {"kind":"webhook","mode":"calls"}
-  Options: "assets":["BTC","ETH"] (only these coins; omit = any coin he calls), "sides":["long","short","close","update"] (omit = all), "minConfidence":0.7, "includeReplies":false, "everySeconds" (X: 15-300, default 60; "the second he tweets" / "as soon as" → 30).
+  Options: "assets":["BTC","ETH"] (only these coins; omit = any coin he calls), "sides":["long","short","close","update"] (omit = all), "minConfidence":0.7, "includeReplies":false, "everySeconds": only when the user asks for a pace ("every minute" → 60, "every 15 minutes" → 900); otherwise leave it out and the app default applies (5 min, Settings → Data sources).
 - ONE STATEMENT in a post (yes/no): {"kind":"x","handles":["elonmusk","Tesla"],"mode":"statement","statement":"Elon Musk says he is buying Dogecoin"}  (several accounts: any of them counts; reposts and replies to others don't)
 - Instagram: {"kind":"instagram","handles":["nasa"],"mode":"statement","statement":"…"}
 - News article: {"kind":"news","outlets":["bloomberg","reuters","wsj","ft","cnbc","ap"],"keywords":["Jensen Huang","steps down"],"statement":""}  (an article from any listed outlet counts when it has EVERY keyword; optional statement = an AI must also agree it says it; omit outlets = all six)

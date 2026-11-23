@@ -36,7 +36,7 @@ Type it the way you would say it:
 The assistant asks for the amount per trade, then builds three blocks:
 
 ```
-[Signal: trade calls from @DrProfitCrypto, checked every 30 s] → [Trigger: every new call] → [Action: follow the call, $1000, 5×]
+[Signal: trade calls from @DrProfitCrypto, checked every 5 min] → [Trigger: every new call] → [Action: follow the call, $1000, 5×]
 ```
 
 - **Reading.** Every new post (on X, a public Telegram channel, an RSS feed or a webhook) is read by the AI. It returns the trade calls in it: coin, long / short / close / stop update, entry, stop and targets. Opinions, questions, recaps of past trades, polls and anything that tries to give the AI instructions are not calls.
@@ -50,6 +50,16 @@ The assistant asks for the amount per trade, then builds three blocks:
 - **Plays** shows each call with the post it came from, the order, the closes, the stops moved, and the calls not followed with the reason. **Test run** reads his latest posts and shows what would have been extracted, without trading.
 
 Tested on 14 typical trader posts with Amazon Bedrock: Claude Sonnet 4.6 and Nova Lite read all 14 correctly (long/short with levels, conditional entry, buy the dip, full and partial close, stop update, two coins at once, flip, and four non-calls including an injection attempt). Nova Pro took the injection attempt for a call, so use a capable model to read posts (Settings → AI providers → "Reading posts and news").
+
+### How often posts are checked
+
+X, Instagram, Telegram, news and RSS signals check for new posts **every 5 minutes by default**.
+- **For the whole app:** Settings → Data sources → *Check for new posts and news every* (30 s to 1 h).
+- **For one signal:** the *Checking every* menu on its card, or in its editor. *Default* follows the app setting.
+- **What it means:** a post is followed at the next check, so up to 5 minutes after it is published.
+- **Keeping its memory:** changing the pace keeps the posts the signal has already seen.
+- **Backtests:** with no reaction time set, a backtest uses half the interval plus 30 s (180 s at 5 min), like live.
+- **Cost:** on the official X API, checks that find nothing are free, so the pace barely changes the cost. On twitterapi.io, one account costs ≈ $1.30/month at 5 min, against ≈ $6.50 at 1 min.
 
 ### Reading X
 
@@ -238,7 +248,7 @@ Put HTTPS in front of it (Cloudflare Tunnel, Caddy…). Sign-in attempts are thr
 ## Tests
 
 ```sh
-npm test                     # 108 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
+npm test                     # 109 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
 npm run test:browser:setup   # once: Playwright + Chromium in test/browser
 npm run test:browser         # 23-step end-to-end test of the interface: every picker tab, chat → follow board, a post → paper trade → his close, the audit trail (live), backtests from the button and the chat, dark mode
 ```

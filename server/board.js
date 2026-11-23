@@ -191,13 +191,17 @@ export function normalizeNode(n, old) {
   const config = NORM[type]({ ...(old?.config || {}), ...(n.config || {}) });
   if (config.asset) resolveAsset(config.asset, config.market); // throws on empty
   const sameConfig = old && JSON.stringify(old.config) === JSON.stringify(config);
+  // how often it checks (or how old a post may be) is not what it watches: keep the posts already seen
+  const PACING = ['everySeconds', 'maxAgeMinutes'];
+  const strip = (c) => Object.fromEntries(Object.entries(c || {}).filter(([k]) => !PACING.includes(k)));
+  const samePacing = old && !sameConfig && JSON.stringify(strip(old.config)) === JSON.stringify(strip(config));
   return {
     id: /^[a-z0-9_-]{1,40}$/i.test(n.id || '') ? n.id : uid(type[0] + '_'),
     type,
     title: str(n.title, 160) || autoTitle(type, config),
     x: num(n.x, old?.x ?? null), y: num(n.y, old?.y ?? null),
     config,
-    state: sameConfig ? old.state || {} : { ...(old?.state?.inbox ? { inbox: old.state.inbox } : {}) }
+    state: sameConfig ? old.state || {} : samePacing ? { ...(old.state || {}), nextCheck: 0 } : { ...(old?.state?.inbox ? { inbox: old.state.inbox } : {}) }
   };
 }
 

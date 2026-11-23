@@ -478,3 +478,7 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .top { position: relative; }
 @media (max-width: 1100px) { .health { max-width: 22vw; } }
 @media (max-width: 900px) { .health { position: static; transform: none; padding: 5px; } .health .health-text { display: none; } }
+
+.inline-select { border: 1px solid var(--line2); background: var(--surface); color: inherit; border-radius: 7px; padding: 1px 4px; font: inherit; font-size: 12px; cursor: pointer; }
+.inline-select:hover { border-color: var(--line3); }
+.every-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }

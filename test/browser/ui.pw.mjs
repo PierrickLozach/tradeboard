@@ -27,7 +27,7 @@ const ai = http.createServer((req, res) => {
         : /clos/i.test(post) ? { calls: [{ asset: 'BTC', action: 'close', closePct: 100, confidence: 0.95 }], reason: 'he closed' } : { calls: [], reason: 'no call' };
     } else if (/\$1000/.test(last)) {
       reply = { reply: 'The board follows every trade call @DrProfitCrypto posts, on futures at 5×, with $1000 per trade. A 5% stop is used when he gives none (≈ $250 at 5×).', rules: [{ title: 'When @DrProfitCrypto tweets a trade call, follow it with a futures trade at 5×', detail: '$1000 per trade; coin and direction from his post' }], board: { name: 'DrProfitCrypto calls 5×', nodes: [
-          { id: 'sig', type: 'signal', title: 'Trade calls from @DrProfitCrypto', config: { kind: 'x', handle: 'DrProfitCrypto', mode: 'calls', everySeconds: 30 } },
+          { id: 'sig', type: 'signal', title: 'Trade calls from @DrProfitCrypto', config: { kind: 'x', handle: 'DrProfitCrypto', mode: 'calls' } },
           { id: 'trg', type: 'trigger', config: { mode: 'every' } },
           { id: 'act', type: 'action', title: 'Follow his calls at 5×', config: { kind: 'follow', amount: { type: 'usd', value: 1000 }, instrument: 'futures', leverage: 5, stopLossPct: 5 } }],
         edges: [{ from: 'sig', to: 'trg' }, { from: 'trg', to: 'act' }] } };
@@ -134,6 +134,15 @@ try {
   assert.equal(await page.inputValue('.node.action [data-field=amount]'), '1000');
   assert.equal(await page.inputValue('.node.action input[type=range]'), '5');
   await page.waitForSelector('.msg.assistant:has-text("needs an X source")');
+  // how often it checks: 5 min by default, changed on the card, kept
+  assert.equal(await page.$eval('.node.signal [data-field=everySeconds] option:checked', (o) => o.textContent), 'Default (5 min)');
+  await page.selectOption('.node.signal [data-field=everySeconds]', '60');
+  await page.waitForFunction(() => document.querySelector('.node.signal [data-field=everySeconds]')?.value === '60');
+  {
+    const bidC = new URL(page.url()).pathname.split('/').pop();
+    const bC = await api('/api/boards/' + bidC);
+    assert.equal(bC.nodes.find((n) => n.type === 'signal').config.everySeconds, 60);
+  }
   await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(OUT, '1-chat-board.png') });
   ok('chat: "follow his recommendations at x5" → asks how much, then builds trade calls → every call → follow at 5×');

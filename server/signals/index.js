@@ -3,6 +3,7 @@
 //   event = something new happened this check (rising edge or a new matching post)
 import { resolveAsset, rsi, sma, ema } from '../market/index.js';
 import { xItems, telegramItems, feedItems, parseFeed, parseTelegram } from './sources.js';
+import { checkEvery } from '../intervals.js';
 import { earningsSignal, earningsCallSignal, outletItems, instagramItems, oddsSignal } from './more.js';
 
 export const SIGNAL_KINDS = {
@@ -123,8 +124,9 @@ function level(st, v, detail, data = {}) {
 async function textSignal(node, ctx, { test, now }) {
   const c = node.config;
   const st = node.state;
-  const every = (Number(c.everySeconds) || POLL[c.kind]) * 1000;
-  if (!test && c.kind !== 'webhook' && st.nextCheck && now < st.nextCheck) return { value: false, event: false, detail: st.detail || 'Waiting for the next check', skipped: true };
+  const every = (checkEvery(c, ctx.settings) || POLL[c.kind] || 60) * 1000;
+  // a backtest replays every moment; the delay of checking every N minutes is its reaction time instead
+  if (!test && !ctx.history && c.kind !== 'webhook' && st.nextCheck && now < st.nextCheck) return { value: false, event: false, detail: st.detail || 'Waiting for the next check', skipped: true };
   st.nextCheck = now + every;
   let items;
   if (ctx.history) items = ctx.history(node, now); // a backtest: the posts published up to the simulated time

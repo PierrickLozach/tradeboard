@@ -1,4 +1,5 @@
 // HTML of the three block types, and the small price chart of an action.
+import { checkEvery, everyOptions, everyLabel, POLLED_KINDS } from './intervals.js';
 import { esc, num, money, when, ago } from './ui.js';
 
 export const WIDTH = { signal: 272, trigger: 342, action: 312 };
@@ -48,18 +49,24 @@ const head = (label, badge, extra = '') => `<div class="head" data-drag><div cla
   <button data-act="audit-node" title="What this block did" aria-label="What this block did">☰</button><button data-act="edit-node" title="Edit" aria-label="Edit">✎</button><button data-act="dup-node" title="Duplicate" aria-label="Duplicate">⧉</button><button data-act="del-node" title="Delete" aria-label="Delete">✕</button></div>`;
 const ports = (type) => (type === 'signal' ? '<div class="port out" data-port="out"></div>' : type === 'trigger' ? '<div class="port in" data-port="in"></div><div class="port out" data-port="out"></div>' : '<div class="port in" data-port="in"></div>');
 
+// the app settings, for the default check interval (set by app.js)
+let SETTINGS = {};
+export const setCardSettings = (s) => { SETTINGS = s || {}; };
+const ctxSettings = () => SETTINGS;
+const nextIn = (t) => { const s = Math.max(0, Math.round((t - Date.now()) / 1000)); return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`; };
 const statusBadge = (st, board) => (st.error ? '<span class="badge red">Error</span>' : board.status === 'on' ? '<span class="badge green">Live</span>' : '<span class="badge">Idle</span>');
 function callsCard(n, board, badge) {
   const c = n.config, st = n.state || {};
   const calls = (st.recentCalls || []).slice(0, 3);
   const posts = (st.recentPosts || []).filter((p) => !p.calls?.length).slice(0, 1);
-  const watching = board.status !== 'on' ? 'Not watching (board Off)' : c.kind === 'webhook' ? 'Listening for calls to the webhook' : `Checking every ${c.everySeconds || (c.kind === 'telegram' ? 30 : c.kind === 'x' ? 60 : 120)} s${st.lastFetch ? ` · last ${ago(st.lastFetch)}` : ''}`;
+  const every = checkEvery(c, ctxSettings());
+  const watching = c.kind === 'webhook' ? (board.status === 'on' ? 'Listening for calls to the webhook' : 'Not listening (board Off)') : `${board.status === 'on' ? 'Checking' : 'Will check'} <select class="inline-select" data-field="everySeconds" aria-label="How often to check">${everyOptions(c, ctxSettings())}</select>${board.status === 'on' && st.lastFetch ? ` · last ${ago(st.lastFetch)}${every ? ` · next in ${nextIn(st.lastFetch + every * 1000)}` : ''}` : board.status === 'on' ? '' : ' (board Off)'}`;
   return `${ports('signal')}${head('Signal', '')}
     <div class="title">${esc(n.title)}</div>
     <div class="src"><div class="ico">${ICON[c.kind] || '?'}</div><div class="txt">${signalText(c)}</div>${badge}</div>
     ${calls.length ? `<div class="calls">${calls.map((k) => `<div class="call ${k.action}"><b>${callText(k)}</b><div class="q">“${esc((k.post?.text || '').slice(0, 110))}”${k.post?.url ? ` <a href="${esc(k.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''} · ${ago(k.post?.at || st.lastMatch?.matchedAt)}</div></div>`).join('')}</div>` : '<div class="state">No call yet</div>'}
     ${posts.length ? `<div class="result">Latest post, no call: “${esc(posts[0].text.slice(0, 90))}”</div>` : ''}
-    <div class="result">${esc(watching)}</div>
+    <div class="result every-row">${watching}</div>
     ${st.error ? `<div class="note">${esc(st.error)}</div>` : ''}`;
 }
 
@@ -89,7 +96,7 @@ export function signalCard(n, board) {
   return `${ports('signal')}${head('Signal', '')}
     <div class="title">${esc(n.title)}</div>
     <div class="src"><div class="ico">${ICON[c.kind] || '?'}</div><div class="txt">${signalText(c)}</div>${status}</div>
-    ${state}${latest}
+    ${state}${latest}${POLLED_KINDS.includes(c.kind) ? `<div class="result every-row">${board.status === 'on' ? 'Checking' : 'Will check'} <select class="inline-select" data-field="everySeconds" aria-label="How often to check">${everyOptions(c, ctxSettings())}</select>${board.status === 'on' && st.lastFetch ? ` · last ${ago(st.lastFetch)} · next in ${nextIn(st.lastFetch + checkEvery(c, ctxSettings()) * 1000)}` : ''}</div>` : ''}
     ${st.error ? `<div class="note">${esc(st.error)}</div>` : ''}`;
 }
 

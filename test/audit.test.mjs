@@ -250,3 +250,34 @@ test('network: one retry on a fresh connection after a connection failure; answe
   assert.equal((await resilientFetch(err500, { pauseMs: 1 })('https://x.example/')).status, 500);
   assert.equal(k, 1, 'an answer is never retried (an order must not be sent twice)');
 });
+
+test('check interval: 5 min by default, the app default and each signal can change it, and changing it keeps the posts already seen', async () => {
+  const { checkEvery } = await import('../server/intervals.js');
+  const { normalizeNode } = await import('../server/board.js');
+  const { defaultLatency } = await import('../server/backtest/index.js');
+  assert.equal(checkEvery({ kind: 'x' }, {}), 300);
+  assert.equal(checkEvery({ kind: 'x' }, { checkEverySeconds: 900 }), 900);
+  assert.equal(checkEvery({ kind: 'x', everySeconds: 60 }, { checkEverySeconds: 900 }), 60);
+  assert.equal(checkEvery({ kind: 'price' }, {}), null, 'prices are checked at every tick');
+  const old = normalizeNode({ id: 's', type: 'signal', config: { kind: 'x', handle: 'a', mode: 'calls', everySeconds: 30 } });
+  old.state = { seen: ['x1', 'x2'], primed: true, sinceId: '2', nextCheck: Date.now() + 99999 };
+  const paced = normalizeNode({ id: 's', type: 'signal', config: { everySeconds: 300 } }, old);
+  assert.deepEqual(paced.state.seen, ['x1', 'x2']); assert.equal(paced.state.sinceId, '2'); assert.equal(paced.state.primed, true);
+  assert.equal(paced.state.nextCheck, 0, 'the new pace starts now');
+  const other = normalizeNode({ id: 's', type: 'signal', config: { handle: 'b' } }, paced);
+  assert.equal(other.state.seen, undefined, 'another account starts fresh');
+  const b = { nodes: [{ type: 'signal', config: { kind: 'x' } }] };
+  assert.equal(defaultLatency(b, {}), 180, 'half of 5 min + 30 s');
+  assert.equal(defaultLatency({ nodes: [{ type: 'signal', config: { kind: 'price' } }] }, {}), 60);
+  // the engine waits the interval between two checks
+  const dir = tmp();
+  const store = new Store(dir);
+  let calls = 0, t = Date.now();
+  const engine = new Engine({ store, box: new SecretBox(dir), market: new FakeMarket({ BTC: 1 }), now: () => t, fetchImpl: async () => { calls++; return new Response('<rss><channel></channel></rss>'); } });
+  const bd = newBoard('pace'); bd.status = 'on'; store.data.boards.push(bd);
+  applyGraph(bd, { nodes: [{ id: 's', type: 'signal', config: { kind: 'rss', url: 'https://e.example/f', statement: 'x' } }, { id: 't', type: 'trigger', config: {} }, { id: 'a', type: 'action', config: { kind: 'notify', url: 'https://h.example' } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+  await engine.tick(); t += 60000; await engine.tick(); t += 239000; await engine.tick();
+  assert.equal(calls, 1, 'not checked again before 5 min');
+  t += 2000; await engine.tick();
+  assert.equal(calls, 2, 'checked again after 5 min');
+});

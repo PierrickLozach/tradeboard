@@ -230,6 +230,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     const s = db.settings;
     for (const k of ['liveTrading']) if (k in b) s[k] = b[k] === true;
     for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
+    if ('checkEverySeconds' in b) s.checkEverySeconds = Math.min(86400, Math.max(15, Number(b.checkEverySeconds) || 300));
     if ('auditDays' in b) { s.auditDays = Math.min(365, Math.max(1, Number(b.auditDays) || 30)); audit.days = s.auditDays; audit.prune(); }
     if (s.tickSeconds && s.tickSeconds < 5) s.tickSeconds = 5;
     for (const k of ['defaultProviderId', 'judgeProviderId']) if (k in b) s[k] = b[k] || null;
@@ -533,7 +534,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.post('/api/boards/:id/backtest', wrap((req) => {
     const b = getBoard(req.params.id);
     const q = req.body || {};
-    const job = startBacktest(b, { days: Number(q.days) || 30, from: q.from ? Date.parse(q.from) : undefined, to: q.to ? Date.parse(q.to) : undefined, startBalance: Math.max(100, Number(q.startBalance) || 10000), latencySeconds: Math.max(0, Math.min(3600, Number(q.latencySeconds ?? 60))), maxPosts: Math.max(10, Math.min(3000, Number(q.maxPosts) || 400)), changes: q.changes });
+    const job = startBacktest(b, { days: Number(q.days) || 30, from: q.from ? Date.parse(q.from) : undefined, to: q.to ? Date.parse(q.to) : undefined, startBalance: Math.max(100, Number(q.startBalance) || 10000), latencySeconds: q.latencySeconds == null || q.latencySeconds === '' ? undefined : Math.max(0, Math.min(3600, Number(q.latencySeconds))), maxPosts: Math.max(10, Math.min(3000, Number(q.maxPosts) || 400)), changes: q.changes });
     return { ...job };
   }));
   app.get('/api/backtest-jobs/:id', wrap((req) => { const j = jobs.get(req.params.id); if (!j) throw err('Job not found', 404); return j; }));

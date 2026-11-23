@@ -112,7 +112,7 @@ export class Engine {
   }
   signalCtx() {
     const ig = this.box.open(this.settings.secrets?.instagram) || {};
-    return { market: this.market, catalog: this.catalog, fetch: tracedFetch(this.fetch), judge: (s, i) => this.judge(s, i), extract: (i, c) => this.extract(i, c), x: this.xSource(), instagram: { sessionId: ig.sessionId, rssTemplate: this.settings.instagramRssTemplate }, now: this.now() };
+    return { settings: this.settings, market: this.market, catalog: this.catalog, fetch: tracedFetch(this.fetch), judge: (s, i) => this.judge(s, i), extract: (i, c) => this.extract(i, c), x: this.xSource(), instagram: { sessionId: ig.sessionId, rssTemplate: this.settings.instagramRssTemplate }, now: this.now() };
   }
 
   // ----------------------------------------------------------- one board

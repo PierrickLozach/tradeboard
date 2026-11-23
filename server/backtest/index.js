@@ -7,6 +7,7 @@ import { resolveAsset } from '../market/index.js';
 import { candleHistory, postHistory, oddsHistory, TF_MS, HistoryError } from './history.js';
 import { describeCall } from '../signals/calls.js';
 import { Audit, withTrace, trace } from '../audit.js';
+import { checkEvery, everyLabel } from '../intervals.js';
 
 const TEXT = ['x', 'telegram', 'rss', 'news', 'webhook', 'instagram'];
 const WINDOW_MS = { '15m': 9e5, '1h': 36e5, '4h': 144e5, '24h': 864e5, '7d': 6048e5, '30d': 2592e6 };
@@ -142,7 +143,8 @@ class TimeCatalog {
 }
 
 // ------------------------------------------------------------------ the run
-export async function runBacktest({ board, days = 30, from, to, startBalance = 10000, latencySeconds = 60, maxPosts = 400, label = '', main, cacheDir, fetchImpl = fetch, onProgress = () => {}, loader, postsLoader = postHistory, oddsLoader = oddsHistory }) {
+export async function runBacktest({ board, days = 30, from, to, startBalance = 10000, latencySeconds, maxPosts = 400, label = '', main, cacheDir, fetchImpl = fetch, onProgress = () => {}, loader, postsLoader = postHistory, oddsLoader = oddsHistory }) {
+  latencySeconds = latencySeconds ?? defaultLatency(board, main.settings);
   to = Math.min(Number(to) || Date.now(), Date.now());
   from = Number(from) || to - Math.max(1, Number(days) || 30) * 864e5;
   if (!(to - from >= 3600000)) throw new HistoryError('The period must be at least an hour');
@@ -331,3 +333,10 @@ function verdict(s, days) {
 const round2 = (n) => Math.round(n * 100) / 100;
 const fmt$ = (n) => (n >= 0 ? '+' : '−') + '$' + Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: 2, minimumFractionDigits: 2 });
 export { describeCall };
+
+// on average a post is seen half a check interval after it is published, plus about 30 s to read it and place the order
+export function defaultLatency(board, settings = {}) {
+  const every = board.nodes.filter((n) => n.type === 'signal').map((n) => checkEvery(n.config, settings)).filter(Boolean);
+  return every.length ? Math.round(Math.max(...every) / 2) + 30 : 60;
+}
+export { everyLabel };

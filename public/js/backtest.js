@@ -31,7 +31,7 @@ function formHtml(board) {
     <div class="grid2 bt-dates" hidden><label class="field"><span>From</span><input type="date" name="from"></label><label class="field"><span>To</span><input type="date" name="to"></label></div>
     <div class="grid3">
       <label class="field"><span>Starting balance ($)</span><input name="startBalance" type="number" value="10000" min="100"></label>
-      <label class="field"><span>Reaction time after a post (s)</span><input name="latencySeconds" type="number" value="60" min="0"><span class="hint">The board checks every 30–60 s and the AI needs a few seconds.</span></label>
+      <label class="field"><span>Reaction time after a post (s)</span><input name="latencySeconds" type="number" min="0" placeholder="automatic"><span class="hint">Empty: half the check interval plus 30 s (with checks every 5 min, 180 s), as live.</span></label>
       <label class="field"><span>Read at most (posts)</span><input name="maxPosts" type="number" value="400" min="10"><span class="hint">${x ? 'X API: $0.005 per post read (≤ $2 for 400). Posts already read are kept, so a second run over the same days is free.' : 'Posts and articles to read in the period.'}</span></label>
     </div>
     <div class="bt-actions"><button class="btn primary" data-run>Run the backtest</button></div>`;
@@ -47,7 +47,8 @@ function wireForm(el, board) {
   });
   el.querySelector('[data-run]').addEventListener('click', async () => {
     const v = (n) => el.querySelector(`[name=${n}]`).value;
-    const body = { startBalance: Number(v('startBalance')), latencySeconds: Number(v('latencySeconds')), maxPosts: Number(v('maxPosts')) };
+    const body = { startBalance: Number(v('startBalance')), maxPosts: Number(v('maxPosts')) };
+    if (v('latencySeconds') !== '') body.latencySeconds = Number(v('latencySeconds'));
     if (days === 'custom') { if (!v('from')) return toast('Pick the start date', true); body.from = v('from') + 'T00:00:00'; if (v('to')) body.to = v('to') + 'T23:59:59'; }
     else body.days = Number(days);
     try {

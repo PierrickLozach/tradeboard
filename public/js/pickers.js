@@ -1,5 +1,6 @@
 // Blink-style pickers for + Signal, + Trigger and + Action.
 import { api, esc, toast, money } from './ui.js';
+import { everyOptions } from './intervals.js';
 
 const ASSET_TABS = [['stocks', 'Stocks'], ['crypto', 'Crypto'], ['commodities', 'Commodities'], ['indexes', 'Indexes'], ['forex', 'Forex']];
 const MARKET_OF = { stocks: 'stock', crypto: 'crypto', commodities: 'commodity', indexes: 'index', forex: 'forex' };
@@ -182,10 +183,11 @@ export function signalPicker(S, add) {
       body.innerHTML = `${pills('sk', [['x', 'X post'], ['instagram', 'Instagram post'], ['telegram', 'Telegram']], 'x')}
         <label class="field"><span data-l>Accounts to watch</span><input name="acc" placeholder="DegenerateNews, another account"></label>
         <div class="mode-pick"><label><input type="radio" name="mode" value="statement" checked><b>What the post has to say</b>Fires when a post says it.</label><label><input type="radio" name="mode" value="calls"><b>Any trade call</b>Reads the coin, direction, entry, stop and targets.</label></div>
-        <label class="field" data-st><span>What the post has to say</span><input name="st" placeholder="Jensen Huang is confirmed back as NVIDIA's CEO"></label>`;
+        <label class="field" data-st><span>What the post has to say</span><input name="st" placeholder="Jensen Huang is confirmed back as NVIDIA's CEO"></label>
+        <label class="field"><span>Check for new posts</span><select name="every">${everyOptions({}, S.state?.settings)}</select></label>`;
       let net = 'x';
       const st = body.querySelector('[data-st]');
-      const hints = { x: 'A post from any of them counts, read the moment it appears. Reposts and replies to others don’t. Needs an X source (Settings → Data sources).', instagram: 'Needs your Instagram session (Settings → Data sources). Checked every 5 minutes; Instagram limits faster reads.', telegram: 'Public channels only (t.me/<name>). Checked every 30 s, no key needed.' };
+      const hints = { x: 'A post from any of them counts, read at the next check. Reposts and replies to others don’t. Needs an X source (Settings → Data sources).', instagram: 'Needs your Instagram session (Settings → Data sources). Every 5 minutes or more: Instagram limits faster reads.', telegram: 'Public channels only (t.me/<name>). No key needed.' };
       const upd = () => { st.hidden = body.querySelector('[name=mode]:checked').value === 'calls'; body.querySelector('[data-l]').textContent = net === 'telegram' ? 'Channel to watch' : 'Accounts to watch'; body.querySelector('[name=acc]').placeholder = net === 'telegram' ? 'channel name from t.me/…' : net === 'instagram' ? 'nasa, spacex' : 'DegenerateNews, another account'; hint.textContent = hints[net]; };
       body.addEventListener('change', upd);
       wirePills(body, 'sk', (v) => { net = v; upd(); });
@@ -195,8 +197,10 @@ export function signalPicker(S, add) {
         const s = body.querySelector('[name=st]').value.trim();
         if (!acc.length) throw new Error('Which account?');
         if (mode === 'statement' && !s) throw new Error('What should the post say?');
-        if (net === 'telegram') return { config: { kind: 'telegram', channel: acc[0], mode, statement: s } };
-        return { config: { kind: net, handle: acc[0], handles: acc, mode, statement: s, ...(net === 'x' ? { everySeconds: 60 } : {}) } };
+        const ev = body.querySelector('[name=every]').value;
+        const every = ev ? { everySeconds: Number(ev) } : {};
+        if (net === 'telegram') return { config: { kind: 'telegram', channel: acc[0], mode, statement: s, ...every } };
+        return { config: { kind: net, handle: acc[0], handles: acc, mode, statement: s, ...every } };
       });
       upd();
     },

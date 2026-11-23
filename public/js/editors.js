@@ -1,3 +1,7 @@
+import { everyOptions } from './intervals.js';
+let SET = {};
+export const setEditorSettings = (x) => { SET = x || {}; };
+const S_SETTINGS = () => SET;
 // Edit windows for signals, triggers and actions.
 import { modal, esc, formValues, wireShowIf } from './ui.js';
 
@@ -62,7 +66,7 @@ export function editSignal(node, { kinds, onSave, isNew }) {
     ${inp('url', 'Feed URL', c.url, { showIf: K('rss'), ph: 'https://www.reddit.com/r/CryptoCurrency/.rss', hint: 'Any RSS or Atom feed: blogs, Substack, Reddit (.rss), YouTube channels (https://www.youtube.com/feeds/videos.xml?channel_id=…).' })}
     ${inp('statement', 'It says that…', c.statement, { showIf: { kind: text, mode: 'statement' }, ph: 'Elon Musk says he is buying Dogecoin', hint: 'An AI reads every new item and checks that it clearly says this. Leave empty on a webhook to fire on any call.' })}
     ${inp('keywords', 'Must contain (optional)', (c.keywords || []).join(', '), { showIf: K(text), ph: 'btc|bitcoin, long', hint: 'Comma-separated; use | for alternatives. Items without them are skipped before the AI reads them (cheaper).' })}
-    ${inp('everySeconds', 'Check every (seconds)', c.everySeconds ?? '', { showIf: K(['x', 'telegram', 'news', 'rss', 'instagram', 'earnings', 'earnings_call']), type: 'number', ph: '60', hint: 'X: 15 s or more. Each check costs about $0.00015 on twitterapi.io (≈ $6/month at 60 s); on the official X API only new posts are billed ($0.005 each).' })}
+    <label class="field" data-showif='{"kind":["x","telegram","news","rss","instagram"]}'><span>Check for new posts</span><select name="everySeconds">${everyOptions(c, S_SETTINGS())}</select><span class="hint">The default is set for the whole app in Settings → Data sources. Faster means quicker trades. On the official X API, checks that find nothing are free; twitterapi.io charges $0.00015 per check (≈ $1.30/month at 5 min, ≈ $6.50 at 1 min).</span></label>
     ${inp('at', 'Date and time', localDT(c.at), { showIf: K('time'), type: 'datetime-local' })}
     <div data-showif='{"kind":"webhook"}' class="field"><span>Webhook URL</span>${hookUrl ? `<div class="copy"><input readonly value="${esc(hookUrl)}"><button type="button" class="btn small" data-copy="${esc(hookUrl)}">Copy</button></div><span class="hint">POST anything to it (TradingView: Alert → Notifications → Webhook URL). Keep it secret: anyone with it can fire this signal. TradingView needs a public address (see the README).</span>` : '<span class="hint">The URL appears once the signal is saved.</span>'}</div>
     ${inp('title', 'Title on the board (optional)', node?.title || '', { ph: 'Written for you' })}`;
@@ -93,7 +97,7 @@ export function editSignal(node, { kinds, onSave, isNew }) {
           if (!cfg.sides.length) throw new Error('Pick at least one kind of call to follow');
         }
       }
-      if (text.includes(v.kind)) { cfg.statement = cfg.mode === 'calls' ? '' : v.statement; cfg.keywords = v.keywords.split(',').map((x) => x.trim()).filter(Boolean); if (v.everySeconds) cfg.everySeconds = Number(v.everySeconds); }
+      if (text.includes(v.kind)) { cfg.statement = cfg.mode === 'calls' ? '' : v.statement; cfg.keywords = v.keywords.split(',').map((x) => x.trim()).filter(Boolean); if (v.everySeconds !== undefined) cfg.everySeconds = v.everySeconds === '' ? null : Number(v.everySeconds); if (false) cfg.everySeconds = Number(v.everySeconds); }
       if (v.kind === 'webhook' && c.token) cfg.token = c.token;
       if (v.kind === 'time') cfg.at = fromLocal(v.at);
       const needsAsset = ['price', 'change', 'indicator'].includes(v.kind) && !cfg.asset;

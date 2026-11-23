@@ -6,6 +6,9 @@ import { openSettings } from './js/settings.js';
 import { signalPicker, triggerPicker, actionPicker, closePicker } from './js/pickers.js';
 import { openBacktest, onBacktestEvent } from './js/backtest.js';
 import { openAudit, onAuditEvent, onAuditStatus } from './js/audit.js';
+import { setCardSettings } from './js/cards.js';
+import { setEditorSettings } from './js/editors.js';
+import { checkEvery, everyLabel } from './js/intervals.js';
 
 const S = { meta: null, state: null, board: null, tab: 'chat', sending: false, plays: null, ranges: {} };
 const ctx = { get accounts() { return S.state?.accounts || []; }, get maxLeverage() { return S.state?.settings?.maxLeverage || 20; }, ranges: S.ranges };
@@ -24,7 +27,7 @@ const view = new BoardView({
   }
 });
 
-async function refreshState() { S.state = await api('/api/state'); renderRecents(); renderTop(); }
+async function refreshState() { S.state = await api('/api/state'); setCardSettings(S.state.settings); setEditorSettings(S.state.settings); renderRecents(); renderTop(); if (S.board) view.render(); }
 
 async function boot() {
   const sess = await fetch('/api/session').then((r) => r.json());
@@ -185,9 +188,12 @@ function healthOf() {
   }
   if (!sigs.length) return ['ok', 'Running', 'This board has no signal to check'];
   if (!lastCheck) return ['ok', 'Running · first check soon', ''];
-  const every = Math.max(30, ...sigs.map((n) => Number(n.config.everySeconds) || 60)) * 1000;
-  if (Date.now() - lastCheck > Math.max(5 * 60000, every * 3)) return ['warn', `No check for ${ago(lastCheck).replace(' ago', '')}`, `Last check ${new Date(lastCheck).toLocaleTimeString('en-GB')}`];
-  return ['ok', `Running · checked ${ago(lastCheck)}`, `Last check ${new Date(lastCheck).toLocaleTimeString('en-GB')}, no error. Click for the audit trail.`];
+  const paces = sigs.map((n) => checkEvery(n.config, S.state?.settings)).filter(Boolean);
+  const every = (paces.length ? Math.min(...paces) : 60) * 1000;
+  if (Date.now() - lastCheck > Math.max(5 * 60000, every * 3)) return ['warn', `No check for ${ago(lastCheck).replace(' ago', '')}`, `Last check ${new Date(lastCheck).toLocaleTimeString('en-GB')}, expected every ${everyLabel(every / 1000)}`];
+  const next = lastCheck + every, inS = Math.round((next - Date.now()) / 1000);
+  const nextTxt = inS <= 5 ? 'next now' : `next in ${inS < 60 ? inS + ' s' : Math.round(inS / 60) + ' min'}`;
+  return ['ok', `Running · checked ${ago(lastCheck)} · ${nextTxt}`, `Checks every ${everyLabel(every / 1000)}. Last check ${new Date(lastCheck).toLocaleTimeString('en-GB')}, no error. Click for the audit trail.`];
 }
 function renderHealth() {
   const el = document.querySelector('#health');
@@ -349,6 +355,7 @@ $('#nodes').addEventListener('change', async (e) => {
   const cfg = {};
   if (f === 'amount') cfg.amount = { ...n.config.amount, value: Number(v) || 0 };
   else if (f === 'leverage') cfg.leverage = Number(v);
+  else if (f === 'everySeconds') cfg.everySeconds = v === '' ? null : Number(v);
   else cfg[f] = v === '' ? null : Math.abs(Number(v));
   e.target.blur();
   try { await patchNode(n, { config: cfg }); } catch (err) { toast(err.message, true); }
