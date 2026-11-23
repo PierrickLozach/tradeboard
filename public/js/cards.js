@@ -3,7 +3,7 @@ import { checkEvery, everyOptions, everyLabel, POLLED_KINDS } from './intervals.
 import { esc, num, money, when, ago } from './ui.js';
 
 export const WIDTH = { signal: 272, trigger: 342, action: 312 };
-export const PORT_Y = 79;
+export const PORT_Y = 79; // centre of the dot from the top of the block (the dot is at top: 72px, 14 px tall, inside a 1.5 px border)
 const COIN_COLORS = { BTC: '#f7931a', ETH: '#627eea', SOL: '#14f195', XRP: '#23292f', DOGE: '#c2a633', BNB: '#f3ba2f', ADA: '#0033ad', AVAX: '#e84142', LINK: '#2a5ada', DOT: '#e6007a', LTC: '#345d9d', TON: '#0098ea', SUI: '#4da2ff', PEPE: '#3d9b3d' };
 
 const ICON = { earnings: '📄', earnings_call: '🎙', instagram: 'IG', odds: '%', x: 'X', telegram: 'TG', rss: 'RSS', news: 'N', webhook: '⚡', price: '$', change: '%', indicator: '∿', time: '⏱' };

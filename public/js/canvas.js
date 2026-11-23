@@ -63,10 +63,16 @@ export class BoardView {
   }
   refreshCharts() { for (const c of this.nodesEl.querySelectorAll('[data-chart]')) loadChart(c.dataset.chart, true).then((h) => { c.innerHTML = h; }); }
 
+  // the centre of a block's dot, read from the page so lines always meet it, whatever the CSS
   portPos(id, side) {
     const n = this.board.nodes.find((x) => x.id === id);
     if (!n) return null;
-    return { x: n.x + (side === 'out' ? WIDTH[n.type] : 0), y: n.y + PORT_Y + 7 };
+    const el = this.nodesEl?.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
+    const dot = el?.querySelector(`.port.${side}`);
+    if (dot && dot.offsetWidth) {
+      return { x: n.x + el.clientLeft + dot.offsetLeft + dot.offsetWidth / 2, y: n.y + el.clientTop + dot.offsetTop + dot.offsetHeight / 2 };
+    }
+    return { x: n.x + (side === 'out' ? WIDTH[n.type] : 0), y: n.y + PORT_Y + 1.5 };
   }
 
   drawEdges() {

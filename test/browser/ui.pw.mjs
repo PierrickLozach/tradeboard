@@ -248,7 +248,14 @@ try {
   const bid = new URL(page.url()).pathname.split('/').pop();
   let board = await api('/api/boards/' + bid);
   assert.equal(board.edges.length, 2);
-  ok('links drawn by dragging from a port to the next block');
+  // every line ends exactly at the centre of its dots
+  const miss = await page.evaluate(() => {
+    const ends = [...document.querySelectorAll('#edges path:not(.hit)')].flatMap((path) => { const L = path.getTotalLength(), m = path.getScreenCTM(); return [0, L].map((t) => { const q = path.getPointAtLength(t); return [q.x * m.a + q.y * m.c + m.e, q.x * m.b + q.y * m.d + m.f]; }); });
+    const dots = [...document.querySelectorAll('.port')].map((e) => { const q = e.getBoundingClientRect(); return [q.x + q.width / 2, q.y + q.height / 2]; });
+    return Math.max(...ends.map(([x, y]) => Math.min(...dots.map(([a, c]) => Math.hypot(a - x, c - y)))));
+  });
+  assert.ok(miss < 0.5, `line ends ${miss.toFixed(2)} px away from the dot centre`);
+  ok('links drawn by dragging from a port to the next block, ending at the centre of the dots');
 
   // ---- drag a block by its header
   const head = await page.locator('.node.trigger .head').boundingBox();
