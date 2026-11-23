@@ -150,9 +150,9 @@ button { cursor: pointer; }
 .example:hover { background: var(--soft2); }
 
 .node { position: absolute; background: var(--surface); border: 1.5px solid var(--line2); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px 12px 12px; cursor: default; user-select: none; }
-.node.signal { width: 296px; }
-.node.trigger { width: 342px; }
-.node.action { width: 312px; }
+.node.signal { width: 308px; }
+.node.trigger { width: 354px; }
+.node.action { width: 340px; }
 .node.selected { border-color: var(--faint2); }
 .node.fired { border-color: var(--green-line); }
 .node.err { border-color: var(--red-line); }
@@ -551,3 +551,31 @@ select.inline-select:not([multiple]) { padding: 1px 20px 1px 7px; border-radius:
 .node .act-title { cursor: default; }
 .node .meta { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .node .meta select.inline-select:not([multiple]) { height: 20px; line-height: 18px; font-size: 12px; padding: 0 18px 0 6px; margin: 0 1px; border-color: var(--line); background-position: calc(100% - 9px) 55%, calc(100% - 5px) 55%; }
+
+/* ---------- more breathing room: cards and chat */
+.node { padding: 16px 18px 16px; }
+.node .head { margin: -2px 0 10px; }
+.node .title { margin-bottom: 12px; line-height: 1.35; }
+.node .detail { margin: -6px 0 12px; }
+.node .state { padding: 11px 14px; }
+.node .quote { margin-top: 8px; }
+.node .calls { gap: 8px; }
+.node .call { padding: 10px 12px; }
+.node .meta { margin-top: 12px; }
+.node .sub { margin-bottom: 10px; }
+.node .cond { padding: 10px 12px; margin-bottom: 8px; }
+.node .links { margin-top: 10px; gap: 4px 8px; }
+.node .act-title { margin-bottom: 12px; }
+.node .kv { gap: 8px 16px; margin-bottom: 12px; }
+.node .chart { margin: 12px 0; }
+.node .lev { margin-top: 4px; }
+.node .pos-line { margin-top: 12px; }
+.node .note { margin-top: 10px; }
+
+.chat, .plays { padding: 14px 16px 22px; gap: 18px; }
+.msg { padding: 12px 15px; line-height: 1.55; }
+.rule { padding: 14px 16px 14px 40px; }
+.rule .d { margin-top: 6px; }
+.plays { gap: 12px; }
+.play { padding: 12px 14px; }
+.composer { padding: 14px 16px 16px; gap: 10px; }

@@ -234,7 +234,7 @@ export function applyGraph(board, graph) {
 
 // Columns: signals | triggers | actions, rows follow the edges
 export function layout(board, force = false) {
-  const col = { signal: 380, trigger: 760, action: 1140 };
+  const col = { signal: 380, trigger: 820, action: 1260 }; // x = 40, 480, 920: room for the links between cards
   const W = { signal: 290, trigger: 350, action: 330 };
   void W;
   const placed = board.nodes.filter((n) => !force && n.x != null && n.y != null);
