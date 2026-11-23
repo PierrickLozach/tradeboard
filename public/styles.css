@@ -482,3 +482,39 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .inline-select { border: 1px solid var(--line2); background: var(--surface); color: inherit; border-radius: 7px; padding: 1px 4px; font: inherit; font-size: 12px; cursor: pointer; }
 .inline-select:hover { border-color: var(--line3); }
 .every-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+
+/* ---------- select controls: one look everywhere (chevron in the theme colour, room for it, same focus as inputs)
+   :not([multiple]) lifts these above the older per-place rules, whose `background` shorthand would erase the chevron */
+select:not([multiple]) {
+  appearance: none; -webkit-appearance: none; -moz-appearance: none;
+  background-color: var(--surface); color: var(--fg); cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 52%, calc(100% - 10px) 52%;
+  background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+  text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+}
+select:disabled { cursor: default; opacity: .6; }
+select:not([multiple]):hover:not(:disabled) { border-color: var(--line3); }
+select:focus { outline: none; }
+select:focus-visible, .au-q:focus-visible, .field input:focus-visible, .field textarea:focus-visible { border-color: var(--faint2); box-shadow: 0 0 0 3px var(--soft); }
+.field select:not([multiple]) { padding: 8px 32px 8px 10px; }
+.pk-row-form select:not([multiple]) { padding: 6px 28px 6px 9px; background-position: calc(100% - 13px) 52%, calc(100% - 8px) 52%; }
+select.inline-select:not([multiple]) { padding: 1px 20px 1px 7px; border-radius: 7px; background-size: 4px 4px, 4px 4px; background-position: calc(100% - 11px) 55%, calc(100% - 7px) 55%; }
+
+/* the audit trail toolbar: every control the same height, one row when there is room */
+.au-bar { gap: 6px; }
+.au-bar select:not([multiple]), .au-bar .au-q, .au-bar .pk-pill, .au-bar .btn.small { height: 32px; font-size: 13px; border: 1px solid var(--line2); border-radius: 9px; line-height: 1; }
+.au-bar select:not([multiple]) { padding: 0 30px 0 10px; max-width: none; }
+.au-bar .au-scope { width: 128px; }
+.au-bar .au-node { width: 200px; flex: 0 1 200px; min-width: 130px; }
+.au-bar .au-period { width: 118px; }
+.au-bar .au-q { padding: 0 10px; width: 150px; flex: 0 1 150px; min-width: 100px; }
+.au-bar .pk-pills { display: inline-flex; gap: 4px; margin: 0; }
+.au-bar .pk-pill { padding: 0 12px; }
+.au-bar .pk-pill.on { border-color: var(--fg); }
+.au-bar .btn.small { padding: 0 11px; display: inline-flex; align-items: center; }
+.au-bar .grow { flex: 1 1 0; min-width: 0; }
+/* the check interval on a card: the menu on its own line, the timing under it */
+.every-row { row-gap: 2px; }
+.pk-row-form select:not([multiple]), .pk-row-form input:not([type=checkbox]):not([type=radio]):not([type=range]) { height: 34px; }
+.pk-row-form select:not([multiple]) { padding-top: 0; padding-bottom: 0; }

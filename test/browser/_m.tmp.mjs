@@ -1,0 +1,10 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch();
+const p = await b.newPage({ viewport: { width: 1280, height: 860 } });
+await p.goto('http://127.0.0.1:8790/board/b_rsfud5ln');
+await p.waitForSelector('.node.signal');
+await p.click('[data-act=add][data-type=trigger]');
+await p.click('.picker button:has-text("On a schedule")');
+await p.selectOption('.picker [name=freq]', 'weekly');
+console.log(await p.$$eval('.picker .pk-row-form select, .picker .pk-row-form input', (xs) => xs.filter((x) => x.offsetWidth).map((x) => `${x.name}:${Math.round(x.getBoundingClientRect().height)}px@${Math.round(x.getBoundingClientRect().top)}`).join(' ')));
+await b.close();
