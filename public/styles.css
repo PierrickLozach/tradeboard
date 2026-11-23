@@ -461,3 +461,20 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
 .au-status.bad { border-color: var(--red-line); background: var(--red-bg); color: var(--red-ink); } .au-status.bad .dot { background: var(--red); }
 .au-status.warn { border-color: var(--amber-line); background: var(--amber-bg); color: var(--amber-ink); } .au-status.warn .dot { background: var(--amber); }
 .au-status.idle { border-color: var(--line2); background: var(--soft2); color: var(--muted); } .au-status.idle .dot { background: var(--faint); }
+
+/* ---------- health LED, top middle */
+.health { position: absolute; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; max-width: min(460px, 34vw); border: 1px solid transparent; background: none; border-radius: 99px; padding: 5px 12px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.health:hover { border-color: var(--line); background: var(--soft2); }
+.health .health-text { overflow: hidden; text-overflow: ellipsis; }
+.health .led { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
+.health.ok .led { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg2); }
+.health.ok.pulse .led { animation: led-pulse .9s ease-out; }
+.health.warn .led { background: var(--amber); box-shadow: 0 0 0 3px var(--amber-bg); }
+.health.bad .led { background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); }
+.health.bad { color: var(--red-ink); }
+.health.idle .led { background: var(--faint); box-shadow: none; }
+@keyframes led-pulse { 0% { box-shadow: 0 0 0 0 var(--green-line); } 100% { box-shadow: 0 0 0 7px transparent; } }
+@media (prefers-reduced-motion: reduce) { .health.ok.pulse .led { animation: none; } }
+.top { position: relative; }
+@media (max-width: 1100px) { .health { max-width: 22vw; } }
+@media (max-width: 900px) { .health { position: static; transform: none; padding: 5px; } .health .health-text { display: none; } }

@@ -91,6 +91,8 @@ Public **Telegram channels** (`t.me/<name>`) are read with no key.
 | Requests | Every outgoing request of a signal (X, Telegram, news…) with its status and time; webhooks received |
 | Changes | Every change you or the chat made: board On/Off, blocks with before → after, settings, accounts, live trading |
 
+- **Status LED** at the top middle of every page: green "Running · checked 8 s ago", amber while a check is being retried or when no check ran for a while, red when checks keep failing or the app stops answering, grey when the board is Off. Click it to open the audit trail.
+- **Network hiccups:** connections are not kept idle for long, and a request that fails before any answer is retried once on a fresh connection; a request that got an answer, such as an order, is never sent twice. A single failed check is a warning; it only becomes an error after 3 in a row, and "working again" is recorded when it recovers.
 - **How much to show:** *Decisions*, *Checks and AI*, or *Everything*. You can also filter by kind, block, period and search, or click *Everything in this run* for one whole check cycle.
 - **Live:** new events appear at the top while the window is open (*Live* / *Paused*).
 - **Export:** CSV or JSON lines.
@@ -236,7 +238,7 @@ Put HTTPS in front of it (Cloudflare Tunnel, Caddy…). Sign-in attempts are thr
 ## Tests
 
 ```sh
-npm test                     # 105 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
+npm test                     # 108 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
 npm run test:browser:setup   # once: Playwright + Chromium in test/browser
 npm run test:browser         # 23-step end-to-end test of the interface: every picker tab, chat → follow board, a post → paper trade → his close, the audit trail (live), backtests from the button and the chat, dark mode
 ```

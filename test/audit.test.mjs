@@ -201,17 +201,21 @@ test('a failing source: one error, quieter repeats, then "working again" as a de
   const dir = tmp();
   const store = new Store(dir);
   let up = false;
-  const engine = new Engine({ store, box: new SecretBox(dir), market: new FakeMarket({ BTC: 60000 }), fetchImpl: async () => { if (!up) throw new TypeError('fetch failed'); return new Response('<rss><channel></channel></rss>'); } });
+  const engine = new Engine({ store, box: new SecretBox(dir), market: new FakeMarket({ BTC: 60000 }), fetchImpl: async () => { if (!up) throw new Error('connection timed out (UND_ERR_CONNECT_TIMEOUT), also after a retry'); return new Response('<rss><channel></channel></rss>'); } });
   const b = newBoard('net'); b.status = 'on'; store.data.boards.push(b);
   applyGraph(b, { nodes: [{ id: 's', type: 'signal', config: { kind: 'rss', url: 'https://example.com/feed', statement: 'x' } }, { id: 't', type: 'trigger', config: {} }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'buy', amount: { type: 'usd', value: 10 } } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
-  for (let i = 0; i < 3; i++) { b.nodes[0].state.nextCheck = 0; await engine.tick(); }
+  for (let i = 0; i < 4; i++) { b.nodes[0].state.nextCheck = 0; await engine.tick(); }
+  await engine.tick(); // not due yet: skipped, must not clear the failure
   up = true; b.nodes[0].state.nextCheck = 0; await engine.tick();
   const checks = audit.all().filter((e) => e.type === 'check');
-  assert.deepEqual(checks.map((e) => e.level), ['error', 'info', 'info', 'event', 'debug'].slice(0, checks.length));
-  assert.match(checks[1].title, /still failing \(2 checks in a row\)/);
+  assert.deepEqual(checks.map((e) => e.level).slice(0, 5), ['warn', 'info', 'error', 'info', 'event']);
+  assert.match(checks[0].title, /network hiccup, will retry/);
+  assert.match(checks[2].title, /network down: 3 checks in a row/);
+  assert.match(checks[3].title, /still failing \(4 checks in a row\)/);
+  assert.equal(store.data.plays.filter((p) => p.type === 'error').length, 1, 'Plays shows one error, when it repeats, not each hiccup');
   const back = checks.find((e) => /working again/.test(e.title));
   assert.ok(back, 'recovery recorded');
-  assert.match(back.text, /after 3 failed checks/);
+  assert.match(back.text, /after 4 failed checks/);
   assert.ok(audit.query({ level: 'event' }).some((e) => /working again/.test(e.title)), 'visible in the Decisions view');
 });
 
@@ -229,4 +233,20 @@ test('start after a stop that did not close: recorded with how long nothing was 
   tb.shutdown();
   assert.ok(!fs.existsSync(path.join(dir, 'audit', '.alive')), 'a clean stop removes the heartbeat');
   assert.ok(tb.audit.all().some((e) => e.title === 'Tradeboard stopped' && e.level === 'event'));
+});
+
+test('network: one retry on a fresh connection after a connection failure; answers are never retried; readable errors', async () => {
+  const { resilientFetch } = await import('../server/net.js');
+  let n = 0;
+  const flaky = async () => { n++; if (n === 1) { const e = new TypeError('fetch failed'); e.cause = Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }); throw e; } return new Response('ok'); };
+  const r = await resilientFetch(flaky, { pauseMs: 1 })('https://x.example/');
+  assert.equal(await r.text(), 'ok'); assert.equal(n, 2);
+  let m = 0;
+  const down = async () => { m++; const e = new TypeError('fetch failed'); e.cause = Object.assign(new Error('getaddrinfo'), { code: 'ENOTFOUND' }); throw e; };
+  await assert.rejects(resilientFetch(down, { pauseMs: 1 })('https://x.example/'), /host not found \(DNS\) \(ENOTFOUND\), also after a retry/);
+  assert.equal(m, 2);
+  let k = 0;
+  const err500 = async () => { k++; return new Response('no', { status: 500 }); };
+  assert.equal((await resilientFetch(err500, { pauseMs: 1 })('https://x.example/')).status, 500);
+  assert.equal(k, 1, 'an answer is never retried (an order must not be sent twice)');
 });

@@ -343,6 +343,19 @@ try {
   // ---- audit trail: decisions, then every AI read, live while open, per block
   {
     tb.audit.flush();
+    // the LED at the top middle: green while it checks, red when checks fail, back to green, opens the trail
+    await page.waitForSelector('#health.ok .health-text:has-text("Running")');
+    const box = await page.locator('#health').boundingBox(), vw = page.viewportSize().width;
+    assert.ok(Math.abs(box.x + box.width / 2 - vw / 2) < 4, 'centred at the top');
+    const sigNode = tb.store.data.boards.find((x) => x.id === fb.id).nodes.find((n) => n.id === 'w');
+    Object.assign(sigNode.state, { error: 'connection timed out (UND_ERR_CONNECT_TIMEOUT), also after a retry', failCount: 3, failingSince: Date.now() - 120000 });
+    await api(`/api/boards/${fb.id}`, { method: 'PATCH', body: { name: fb.name } });
+    await page.reload();
+    await page.waitForSelector('#health.bad .health-text:has-text("Checks failing · connection timed out")');
+    Object.assign(sigNode.state, { error: null, failCount: 0, failingSince: null, lastCheck: Date.now() });
+    await page.reload();
+    await page.waitForSelector('#health.ok');
+    await page.click('[data-tab=plays]');
     await page.click('.plays-audit [data-act=audit]');
     await page.waitForSelector('.audit-modal .au-row');
     assert.match(await page.textContent('.au-status'), /Running\.|Last check/, 'the status line says the board is running');

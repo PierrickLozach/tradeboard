@@ -137,7 +137,7 @@ export class Engine {
         const prevErr = s.state?.error || null;
         const c0 = Date.now();
         await withTrace({ nodeId: s.id }, async () => {
-          try { r = await evaluateSignal(s, ctx, { test }); s.state.error = null; }
+          try { r = await evaluateSignal(s, ctx, { test }); if (!r.skipped) s.state.error = null; }
           catch (e) { r = { value: false, event: false, error: e.message, detail: e.message }; s.state.error = e.message; }
           if (!r.skipped) { checkedAny = true; traceHealth(s, r, prevErr, now); traceCheck(s, r, was, Date.now() - c0); }
         });
@@ -151,7 +151,9 @@ export class Engine {
           if (isCalls) for (const call of r.calls || []) this.log(board, 'call', s.title, describeCall(call), { nodeId: s.id, call, evidence: { text: call.post.text, url: call.post.url, at: call.post.at } });
           else this.log(board, 'signal', s.title, r.detail, { nodeId: s.id, evidence: r.evidence });
         }
-        if (!test && r.error && s.state.lastLoggedError !== r.error) { s.state.lastLoggedError = r.error; this.log(board, 'error', s.title, r.error, { nodeId: s.id }); }
+        const netErr = r.error && /timed out|connection|network|DNS|host not found|unreachable|reset|refused|no answer|fetch failed/i.test(r.error);
+        if (!test && r.error && s.state.lastLoggedError !== r.error && (!netErr || (s.state.failCount || 0) >= 3)) { s.state.lastLoggedError = r.error; this.log(board, 'error', s.title, netErr ? `${r.error} (${s.state.failCount} checks in a row)` : r.error, { nodeId: s.id }); }
+        if (!test && !r.error && !r.skipped) s.state.lastLoggedError = null;
       }
       for (const t of nodes.filter((n) => n.type === 'trigger')) {
         const inputs = board.edges.filter((e) => e.to === t.id).map((e) => results.get(e.from)).filter(Boolean);
@@ -714,10 +716,12 @@ function traceCheck(s, r, was, ms) {
   const c = s.config;
   const checked = r.checked || [];
   const matched = r.event && r.value;
-  const repeat = r.error && (s.state?.failCount || 0) > 1;
-  const level = r.error ? (repeat ? 'info' : 'error') : matched ? 'event' : checked.length || (was !== undefined && was !== r.value) ? 'info' : 'debug';
+  const fails = s.state?.failCount || 0;
+  const repeat = r.error && fails > 1;
+  const netErr = r.error && /timed out|connection|network|DNS|host not found|unreachable|reset|refused|no answer|fetch failed/i.test(r.error);
+  const level = r.error ? (netErr ? (fails === 3 ? 'error' : fails === 1 ? 'warn' : 'info') : repeat ? 'info' : 'error') : matched ? 'event' : checked.length || (was !== undefined && was !== r.value) ? 'info' : 'debug';
   const fetched = s.state?.lastFetched;
-  const head = r.error ? (repeat ? `still failing (${s.state.failCount} checks in a row)` : 'could not be checked') : matched ? (r.calls?.length ? `${r.calls.length} trade call${r.calls.length > 1 ? 's' : ''}` : 'yes') : r.value ? 'true' : checked.length ? `${checked.length} new item${checked.length > 1 ? 's' : ''}, no match` : 'nothing new';
+  const head = r.error ? (netErr && fails === 1 ? 'network hiccup, will retry at the next check' : netErr && fails === 3 ? `network down: ${fails} checks in a row failed` : repeat ? `still failing (${fails} checks in a row)` : 'could not be checked') : matched ? (r.calls?.length ? `${r.calls.length} trade call${r.calls.length > 1 ? 's' : ''}` : 'yes') : r.value ? 'true' : checked.length ? `${checked.length} new item${checked.length > 1 ? 's' : ''}, no match` : 'nothing new';
   trace({
     type: 'check', level, title: `${s.title}: ${head}`, text: r.error || r.detail, ms,
     data: {
@@ -737,6 +741,7 @@ export function tracedFetch(f) {
     const host = (() => { try { return new URL(String(url)).host; } catch { return ''; } })();
     try {
       const r = await f(url, opts);
+      if (traceContext().source === 'backtest') return r;
       const len = Number(r.headers?.get?.('content-length')) || undefined;
       const extra = {};
       for (const h of ['x-rate-limit-remaining', 'x-rate-limit-reset', 'retry-after']) { const v = r.headers?.get?.(h); if (v) extra[h] = v; }

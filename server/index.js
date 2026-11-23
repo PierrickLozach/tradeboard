@@ -15,12 +15,15 @@ import { chat, describeTest } from './agent.js';
 import { Catalog, NEWS_OUTLETS, ODDS_CATEGORIES } from './catalog.js';
 import { nextSlot } from './engine.js';
 import { runBacktest } from './backtest/index.js';
+import { installNetwork, resilientFetch } from './net.js';
 import { Audit, trace, toCsv, LEVELS } from './audit.js';
 
+// real runs: short-lived keep-alive and one retry on a fresh connection; tests pass their own fetch
+function defaultFetch() { installNetwork(); return resilientFetch(); }
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ACCOUNT_SECRETS = ['apiKey', 'secret', 'password', 'uid', 'walletAddress', 'privateKey', 'login', 'twofa', 'token'];
 
-export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'data'), fetchImpl = fetch, startEngine = true, password = process.env.APP_PASSWORD || '', allowedHosts = (process.env.ALLOWED_HOSTS || '').split(',').filter(Boolean) } = {}) {
+export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'data'), fetchImpl = defaultFetch(), startEngine = true, password = process.env.APP_PASSWORD || '', allowedHosts = (process.env.ALLOWED_HOSTS || '').split(',').filter(Boolean) } = {}) {
   const store = new Store(dataDir);
   const box = new SecretBox(dataDir);
   const market = new Market({ exchange: store.data.settings.marketExchange, fetchImpl });

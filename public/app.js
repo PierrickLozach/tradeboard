@@ -61,6 +61,7 @@ function setBoard(b, fresh = false) {
   renderTop();
   renderRecents();
   $('#plays-count').textContent = (b.positions || []).length || '';
+  renderHealth();
 }
 
 // ------------------------------------------------------------------ top bar & recents
@@ -165,6 +166,44 @@ function editNode(n, isNew = false, type = n?.type) {
   if (type === 'trigger') editTrigger(n, { onSave, isNew });
   if (type === 'action') editAction(n, { accounts: S.state.accounts, board: S.board, onSave, isNew, onRun: () => runAction(n) });
 }
+// ------------------------------------------------------------------ health LED (top middle)
+const H = { connected: true, aliveAt: 0, board: null, lastCheckSeen: 0 };
+function healthOf() {
+  const b = S.board;
+  const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${Math.max(1, s)} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+  if (!H.connected) return ['bad', 'Tradeboard is not answering', 'The app has stopped or this page lost its connection. Retrying…'];
+  if (H.aliveAt && Date.now() - H.aliveAt > 60000) return ['bad', 'No news from Tradeboard', `Last sign of life ${ago(H.aliveAt)}`];
+  if (!b) return ['ok', 'Running', ''];
+  if (b.status !== 'on') return ['idle', 'Board Off', 'Nothing is checked until you switch it On'];
+  const sigs = b.nodes.filter((n) => n.type === 'signal');
+  const lastCheck = Math.max(0, ...sigs.map((n) => n.state?.lastCheck || 0));
+  const failing = sigs.filter((n) => n.state?.error);
+  if (failing.length) {
+    const n = failing[0].state.failCount || 1;
+    const short = String(failing[0].state.error).replace(/\s*\(UND_ERR_[A-Z_]+\)|, also after a retry/g, '');
+    return [n >= 3 ? 'bad' : 'warn', n >= 3 ? `Checks failing · ${short}` : `Retrying · ${short}`, `${failing[0].title}: ${failing[0].state.error}${failing[0].state.failingSince ? ` since ${new Date(failing[0].state.failingSince).toLocaleTimeString('en-GB')}` : ''} (${n} check${n > 1 ? 's' : ''} in a row)`];
+  }
+  if (!sigs.length) return ['ok', 'Running', 'This board has no signal to check'];
+  if (!lastCheck) return ['ok', 'Running · first check soon', ''];
+  const every = Math.max(30, ...sigs.map((n) => Number(n.config.everySeconds) || 60)) * 1000;
+  if (Date.now() - lastCheck > Math.max(5 * 60000, every * 3)) return ['warn', `No check for ${ago(lastCheck).replace(' ago', '')}`, `Last check ${new Date(lastCheck).toLocaleTimeString('en-GB')}`];
+  return ['ok', `Running · checked ${ago(lastCheck)}`, `Last check ${new Date(lastCheck).toLocaleTimeString('en-GB')}, no error. Click for the audit trail.`];
+}
+function renderHealth() {
+  const el = document.querySelector('#health');
+  if (!el) return;
+  const [cls, text, tip] = healthOf();
+  const lastCheck = Math.max(0, ...(S.board?.nodes || []).filter((n) => n.type === 'signal').map((n) => n.state?.lastCheck || 0));
+  const pulse = cls === 'ok' && lastCheck > H.lastCheckSeen && H.lastCheckSeen;
+  H.lastCheckSeen = Math.max(H.lastCheckSeen, lastCheck);
+  el.className = `health ${cls}${pulse ? ' pulse' : ''}`;
+  el.querySelector('.health-text').textContent = text;
+  el.title = tip ? `${tip}${/audit/.test(tip) ? '' : ' · Click for the audit trail'}` : 'Open the audit trail';
+  el.setAttribute('aria-label', `Status: ${text}. Open the audit trail`);
+  if (pulse) setTimeout(() => el.classList.remove('pulse'), 950);
+}
+setInterval(renderHealth, 5000);
+
 // Light / dark: the first click switches away from what is shown now (the system's choice included);
 // the choice is kept in localStorage and applied before the page draws (theme.js)
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
@@ -363,8 +402,8 @@ function showTest(r) {
 function events() {
   const es = new EventSource('/api/events');
   let lost = false;
-  es.onerror = () => { lost = true; onAuditStatus({ connected: false }); };
-  es.onopen = () => { if (lost) { lost = false; onAuditStatus({ connected: true, reconnected: true }); if (S.board) api('/api/boards/' + S.board.id).then(setBoard).catch(() => {}); } };
+  es.onerror = () => { lost = true; H.connected = false; onAuditStatus({ connected: false }); renderHealth(); };
+  es.onopen = () => { H.connected = true; H.aliveAt = Date.now(); renderHealth(); if (lost) { lost = false; onAuditStatus({ connected: true, reconnected: true }); if (S.board) api('/api/boards/' + S.board.id).then(setBoard).catch(() => {}); } };
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
     if (ev.type === 'board' && ev.board.id === S.board?.id) {
@@ -373,8 +412,8 @@ function events() {
     }
     if (ev.type === 'backtest') onBacktestEvent(ev.job);
     if (ev.type === 'audit') onAuditEvent(ev.ev);
-    if (ev.type === 'alive') onAuditStatus({ connected: true, aliveAt: ev.at, boardsOn: ev.boardsOn });
-    if (ev.type === 'board') onAuditStatus({ board: ev.board });
+    if (ev.type === 'alive') { H.connected = true; H.aliveAt = ev.at; onAuditStatus({ connected: true, aliveAt: ev.at, boardsOn: ev.boardsOn }); renderHealth(); }
+    if (ev.type === 'board') { onAuditStatus({ board: ev.board }); if (ev.board.id === S.board?.id) setTimeout(renderHealth, 0); }
     if (ev.type === 'play' && ev.play.boardId === S.board?.id) {
       if (S.plays) { S.plays.plays.unshift(ev.play); if (S.tab === 'plays') { renderPlays(); if (['order', 'close'].includes(ev.play.type)) loadPlays(); } }
       if (['order', 'close', 'blocked', 'error', 'call'].includes(ev.play.type)) toast(`${ev.play.title}: ${ev.play.text}`, ev.play.type === 'error' || ev.play.type === 'blocked');
