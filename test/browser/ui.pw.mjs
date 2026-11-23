@@ -22,7 +22,7 @@ const ai = http.createServer((req, res) => {
     const last = body.messages.at(-1).content;
     let reply;
     if (/extract the trade calls/.test(sys)) {
-      const post = last.split('"""')[1] || '';
+      const post = (last.match(/<<<(?:POST|ITEM) \w+>>>\n([\s\S]*?)\n<<<END/) || [])[1] || '';
       reply = /long/i.test(post) ? { calls: [{ asset: 'BTC', market: 'crypto', action: 'long', stopLoss: 59000, takeProfits: [64000, 66000], confidence: 0.95 }], reason: 'explicit long' }
         : /clos/i.test(post) ? { calls: [{ asset: 'BTC', action: 'close', closePct: 100, confidence: 0.95 }], reason: 'he closed' } : { calls: [], reason: 'no call' };
     } else if (/\$1000/.test(last)) {
@@ -710,6 +710,21 @@ try {
     const bar = await page.locator('.pane-bar[data-pane=left]').boundingBox();
     assert.ok(Math.abs(bar.x + bar.width / 2 - 380) <= 1, 'the chat bar moves to the left edge of the hidden list');
     await page.click('[data-act=toggle-side]');
+  }
+  // ---- a script in a board name (from the chat or a request) is shown as text, never run
+  {
+    const id = new URL(page.url()).pathname.split('/').pop();
+    let dialogs = 0; const onD = () => dialogs++; page.on('dialog', onD);
+    await api(`/api/boards/${id}`, { method: 'PATCH', body: { name: '<img src=x onerror=alert(1)>"><svg onload=alert(2)>' } });
+    await page.reload(); await page.waitForSelector('.node');
+    await page.click('.brand'); await page.waitForSelector('#home-list li');
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('img[src="x"], svg[onload]').count(), 0, 'no element was created from the name');
+    assert.equal(dialogs, 0, 'nothing ran');
+    assert.ok(await page.isVisible('#home-list li b:has-text("<img src=x onerror=alert(1)>")'), 'shown as text');
+    page.off('dialog', onD);
+    await api(`/api/boards/${id}`, { method: 'PATCH', body: { name: 'Board' } });
+    await page.goto(`${base}/board/${id}`); await page.waitForSelector('.node');
   }
   ok('panes resize with the bars between them (drag, keyboard, double-click to reset), saved in the browser and in the app');
 

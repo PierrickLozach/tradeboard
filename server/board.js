@@ -1,4 +1,5 @@
 // Board model: node defaults, validation of what the AI or the browser sends, layout, titles.
+import { parseUrl } from './urlguard.js';
 import { uid } from './store.js';
 import { SIGNAL_KINDS } from './signals/index.js';
 import { resolveAsset } from './market/index.js';
@@ -12,7 +13,7 @@ const pick = (v, list, d) => (list.includes(v) ? v : d);
 
 const TEXT_KINDS = ['x', 'telegram', 'rss', 'news', 'webhook', 'instagram'];
 export function normalizeSignal(c = {}) {
-  const kind = pick(c.kind, Object.keys(SIGNAL_KINDS), 'price');
+  const kind = known(c.kind, Object.keys(SIGNAL_KINDS), 'price', 'signal');
   const o = { kind };
   if (['price', 'change', 'indicator'].includes(kind)) {
     o.asset = str(c.asset || 'BTC', 20);
@@ -54,7 +55,7 @@ export function normalizeSignal(c = {}) {
     o.pct = Math.min(100, Math.max(0, num(c.pct, 50)));
   }
   if (kind === 'telegram') { o.channel = str(c.channel, 100).replace(/^@|^https?:\/\/t\.me\/(s\/)?/g, '').replace(/[^A-Za-z0-9_].*$/, ''); o.statement = str(c.statement); }
-  if (kind === 'rss') { o.url = str(c.url, 1000); o.statement = str(c.statement); }
+  if (kind === 'rss') { o.url = webUrl(c.url); o.statement = str(c.statement); }
   if (kind === 'news') {
     o.outlets = (Array.isArray(c.outlets) ? c.outlets : []).filter((x) => ['bloomberg', 'reuters', 'wsj', 'ft', 'cnbc', 'ap'].includes(x));
     if (!o.outlets.length) delete o.outlets;
@@ -120,9 +121,9 @@ export function normalizeSchedule(s = {}) {
 }
 
 export function normalizeAction(c = {}) {
-  const kind = pick(c.kind, ['trade', 'follow', 'option', 'close', 'close_all', 'notify'], 'trade');
+  const kind = known(c.kind, ['trade', 'follow', 'option', 'close', 'close_all', 'notify'], 'trade', 'action');
   const o = { kind };
-  if (kind === 'notify') { o.url = str(c.url, 1000); o.message = str(c.message, 1000); return o; }
+  if (kind === 'notify') { o.url = webUrl(c.url); o.message = str(c.message, 1000); return o; }
   if (kind === 'close_all') {
     o.scope = pick(c.scope, ['board', 'account'], 'board');
     o.filter = pick(c.filter, ['all', 'long', 'short', 'options'], 'all');
@@ -299,6 +300,23 @@ export function newBoard(name = 'New board') {
 }
 
 // Compact text of a board for the AI (no runtime state)
+export const KEPT_URL = '(saved address, kept as is)';
 export function boardForAI(board) {
-  return JSON.stringify({ name: board.name, status: board.status, nodes: board.nodes.map((n) => ({ id: n.id, type: n.type, title: n.title, config: n.config })), edges: board.edges.map((e) => ({ from: e.from, to: e.to })) });
+  const safe = (c) => { const o = { ...c }; if (o.kind === 'notify' && o.url) o.url = KEPT_URL; if (o.kind === 'webhook') delete o.token; return o; };
+  return JSON.stringify({ name: board.name, status: board.status, nodes: board.nodes.map((n) => ({ id: n.id, type: n.type, title: n.title, config: safe(n.config) })), edges: board.edges.map((e) => ({ from: e.from, to: e.to })) });
+}
+
+// a web address written in a block: http(s) only, no user:password@ (checked again, with DNS, when it is fetched)
+function webUrl(v) {
+  const t = String(v ?? '').trim().slice(0, 1000);
+  if (!t) return '';
+  parseUrl(t);
+  return t;
+}
+
+// a kind the app does not know is refused (an AI or a request cannot slip in something else; OWASP ASI05)
+function known(v, list, dflt, what) {
+  if (v == null || v === '') return dflt;
+  if (!list.includes(v)) { const e = new Error(`Unknown ${what} kind "${String(v).slice(0, 40)}"`); e.status = 400; throw e; }
+  return v;
 }

@@ -7,6 +7,8 @@ export async function api(path, { method = 'GET', body } = {}) {
   return j;
 }
 
+// a link from a post or feed: http(s) only, escaped; anything else becomes '#'
+export const safeUrl = (u) => { try { const x = new URL(String(u || ''), location.href); return ['http:', 'https:'].includes(x.protocol) ? esc(x.href) : '#'; } catch { return '#'; } };
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];

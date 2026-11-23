@@ -9,7 +9,7 @@ import { Agent, fetch as undiciFetch, setGlobalDispatcher } from 'undici';
 const agent = new Agent({ keepAliveTimeout: 4000, keepAliveMaxTimeout: 10000, connect: { timeout: 8000 }, connections: 32 });
 // the global dispatcher (used by libraries that call fetch themselves, e.g. ccxt) and our own fetch use the same agent
 export function installNetwork() { setGlobalDispatcher(agent); }
-export const netFetch = (url, opts = {}) => undiciFetch(url, { ...opts, dispatcher: agent });
+export const netFetch = (url, opts = {}) => undiciFetch(url, { ...opts, dispatcher: opts.dispatcher || agent });
 
 const RETRYABLE = new Set(['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'ENETUNREACH', 'EHOSTUNREACH', 'EAI_AGAIN', 'ENOTFOUND', 'UND_ERR_CLOSED']);
 const WORDS = { UND_ERR_CONNECT_TIMEOUT: 'connection timed out', UND_ERR_SOCKET: 'connection closed by the network', ECONNRESET: 'connection reset', ECONNREFUSED: 'connection refused', ETIMEDOUT: 'timed out', ENETUNREACH: 'no network', EHOSTUNREACH: 'host unreachable', EAI_AGAIN: 'name lookup failed (DNS)', ENOTFOUND: 'host not found (DNS)', UND_ERR_HEADERS_TIMEOUT: 'no answer in time', UND_ERR_BODY_TIMEOUT: 'answer cut off', UND_ERR_CLOSED: 'connection closed' };

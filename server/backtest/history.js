@@ -136,7 +136,7 @@ function addRange(ranges, from, to) {
 }
 
 // returns { items (oldest first), notes, cost, fetched }
-export async function postHistory(cfg, from, to, { fetchImpl = fetch, x = {}, cacheDir, maxPosts = 400, onProgress = () => {}, offline = false } = {}) {
+export async function postHistory(cfg, from, to, { fetchImpl = fetch, blockFetch = null, x = {}, cacheDir, maxPosts = 400, onProgress = () => {}, offline = false } = {}) {
   const notes = [];
   let cost = 0, fetched = 0;
   const kind = cfg.kind;
@@ -183,7 +183,7 @@ export async function postHistory(cfg, from, to, { fetchImpl = fetch, x = {}, ca
     items = await newsHistory(cfg, from, to, fetchImpl);
     notes.push('News: past articles come from Google News search (up to 100 per outlet and week); an outlet’s own feed only keeps the latest items');
   } else if (kind === 'rss') {
-    const r = await fetchImpl(cfg.url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(20000) });
+    const r = await (blockFetch || fetchImpl)(cfg.url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(20000) });
     items = parseFeed(await r.text());
     const oldest = items.reduce((m, i) => Math.min(m, i.at || Infinity), Infinity);
     if (oldest > from) notes.push(`The feed only goes back to ${new Date(oldest).toISOString().slice(0, 10)}; earlier days have no posts in this backtest`);

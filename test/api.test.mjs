@@ -63,7 +63,8 @@ test('chat builds a board through the AI and runs a test', async () => {
   assert.equal(r.body.edges.length, 2);
   const last = r.body.chat.at(-1);
   assert.equal(last.rules.length, 1);
-  assert.match(last.text, /Built it\.\n\nTest run:/);
+  assert.match(last.text, /Built it\.\n\nChanges on the board: added ETH drops 5% in 24h, Once, when this is true, Buy \$200 of ETH\.\n\nTest run:/, 'the app lists what really changed');
+  assert.ok(last.undoAt, 'the change can be undone');
   const sent = aiRequests.at(-1).body.messages.at(-1).content;
   assert.match(sent, /Current prices: ETH: 2000/);
   assert.match(sent, /User: Buy \$200 of ETH/);

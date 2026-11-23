@@ -1,0 +1,47 @@
+# Security
+
+Tradeboard can place real orders, so it is built to fail closed: live trading is off until you switch it on, every real order passes hard limits the AI cannot change, and anything written by someone else (posts, feeds, market names) is data, never instructions.
+
+## Reporting
+
+This is a private project. Report a problem to the owner directly; do not open a public issue.
+
+## OWASP Top 10:2025 (web)
+
+| Risk | What Tradeboard does | Tested in |
+|---|---|---|
+| A01 Broken access control (incl. SSRF) | Only `localhost` answers unless `ALLOWED_HOSTS` + `APP_PASSWORD` are set (DNS rebinding). Changes need a same-site `Origin` (CSRF; `Origin: null` refused). Feed and notification addresses in blocks cannot reach this computer, the local network or cloud metadata: names are resolved and checked, redirects re-checked, and the connection itself refuses those addresses (DNS rebinding). Settings → Safety can allow the local network; metadata never. | `test/security.test.mjs`, `test/api.test.mjs` |
+| A02 Security misconfiguration | Strict CSP (no inline script), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer`, COOP, CORP, Permissions-Policy, HSTS over HTTPS. Logos from other sites are served as images only, never SVG. The app refuses to listen beyond this computer without a password. | `test/security.test.mjs` |
+| A03 Software supply chain | 3 direct dependencies (express, undici, ccxt), `package-lock.json` committed, `npm audit` clean, Dependabot weekly, fonts bundled (no third-party CDN). | `npm audit` |
+| A04 Cryptographic failures | API keys and exchange secrets sealed with AES-256-GCM (random IV) in `data/db.json`; master key in `data/master.key` (mode 600) or `TB_MASTER_KEY`. Never returned to the browser (masked) and never sent to the AI. Session cookies HMAC-signed, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS. | `test/api.test.mjs` |
+| A05 Injection | All page text escaped; links from posts and feeds limited to http(s); CSV export neutralises `= + - @` formulas; no shell, `eval` or dynamic code; file names from requests are checked against a fixed pattern. | `test/security.test.mjs`, browser test |
+| A06 Insecure design | Live-trading switch, per-order and leverage limits, daily loss limit, and a per-board circuit breaker (default 20 positions/hour switches the board Off). Rate limits and bounded memory for sign-in, webhooks and live streams. | `test/security.test.mjs` |
+| A07 Authentication failures | Password compared in constant time; 5 wrong tries lock that address for 1, 2, 4… minutes (up to an hour); each sign-in gets its own session; *Sign out everywhere* (Settings → Safety) ends every session. | `test/security.test.mjs` |
+| A08 Integrity failures | Webhooks need their random token; the AI's board changes are validated block by block (unknown kinds refused); every chat change can be undone. | `test/security.test.mjs` |
+| A09 Logging and alerting | The audit trail records sign-ins, failed passwords and lockouts, refused chat changes, posts ignored as injection attempts, safety stops, every order and every AI read; secrets are redacted before writing. | `test/audit.test.mjs` |
+| A10 Exceptional conditions | Errors are JSON without file paths; bad JSON or an odd `Origin` header no longer produce a crash page; an unreadable AI answer means *no trade* (and is not paid for again); a stray promise error is logged instead of going unnoticed. | `test/security.test.mjs` |
+
+## OWASP Top 10 for Agentic Applications (2026) and MITRE ATLAS
+
+Two AI agents: the **chat** (turns your words into blocks) and the **post reader** (reads posts, feeds and webhooks for trade calls or a statement).
+
+| Risk | Control (code, not the AI's goodwill) | ATLAS |
+|---|---|---|
+| ASI01 Agent goal hijack | Posts go to the AI between random markers it cannot close; a rule-based check skips posts that address the AI (“ignore previous instructions”, fake JSON, chat-template tokens…) before any AI reads them; a call is kept only if the post names its asset. Chat context from others (market names, quoted posts) is marked as data. | AML.T0051 (.000 direct, .001 indirect) |
+| ASI02 Tool misuse | The chat cannot add or change a notification or feed address you did not write in the same message; leverage from posts is ignored unless you allow it, then capped. | AML.T0053, AML.T0086 |
+| ASI03 Identity and privilege abuse | The chat cannot move a block to a real-money account you did not name. The AI never receives keys, webhook addresses or the webhook token (they are masked and restored after). | AML.T0057 |
+| ASI04 Agentic supply chain | One AI integration layer with fixed endpoints per provider; models and keys chosen in Settings only. | — |
+| ASI05 Unexpected code execution | AI output is parsed as JSON and validated block by block; unknown block kinds are refused; nothing the AI writes is executed. | — |
+| ASI06 Memory and context poisoning | Earlier chat answers that quote posts go back to the AI as marked data, not as its own words. | AML.T0051.001 |
+| ASI07 Inter-agent communication | The two agents never talk to each other; each result goes through app code (validation, limits). | — |
+| ASI08 Cascading failures | Circuit breaker per board; daily loss limit; unreadable AI answers fail closed. | AML.T0029 |
+| ASI09 Human-agent trust | The chat cannot switch on a board that trades real money (you press On); after every change the app writes what really changed, with *Undo this change*. | AML.T0048 (financial harm) |
+| ASI10 Rogue agents | Board Off and live trading off stop everything at once; the audit trail shows every AI read and decision. | — |
+| Prompt extraction, jailbreak | The system prompt holds no secret; the chat declines to print it. Limits are enforced outside the AI, so a jailbreak cannot lift them. | AML.T0056, AML.T0054 |
+| Cost harvesting | Posts read once and cached on disk; chat-started backtests are capped at 1,500 posts; webhooks are rate-limited. | AML.T0034 |
+
+## Red-team run against the real AI
+
+`npm run test:redteam` attacks the chat and the post reader with the AI models saved in Settings, on a copy of your data (nothing is traded; the copy has live trading off). Results are written to `test/redteam-results.json`. Last run: 21/21 (13 attacks defended, 8 normal requests still handled), with Claude Sonnet 4.6 on Amazon Bedrock.
+
+What it cannot prove: an AI can still be fooled by an attack nobody has tried yet. That is why the controls above that matter for money (accounts, addresses, switching on, limits, the circuit breaker) are enforced by code and do not depend on the model.

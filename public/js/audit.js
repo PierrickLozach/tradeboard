@@ -1,5 +1,5 @@
 // Audit trail window: what happened, live while the board runs and afterwards.
-import { api, modal, esc, toast } from './ui.js';
+import { api, modal, esc, toast, safeUrl } from './ui.js';
 
 const LEVELS = ['debug', 'info', 'event', 'warn', 'error'];
 const SHOW = [['event', 'Decisions', 'Orders, trade calls, triggers that fired, errors'], ['info', 'Checks and AI', 'Also every new post read, every AI answer, broker calls, your changes'], ['debug', 'Everything', 'Also checks that found nothing, triggers that did not fire, requests, position prices']];
@@ -22,7 +22,7 @@ function stamp(t) {
 const fullTime = (t) => new Date(t).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium' }) + '.' + pad(new Date(t).getMilliseconds(), 3);
 const ms = (v) => (v == null ? '' : v >= 1000 ? (v / 1000).toFixed(1) + ' s' : v + ' ms');
 const json = (v) => esc(JSON.stringify(v, null, 2));
-const link = (u, label = 'open') => (u ? ` <a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>` : '');
+const link = (u, label = 'open') => (u ? ` <a href="${safeUrl(u)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>` : '');
 
 // opts: { board, boards, nodeId, backtest: {id, title} }
 export async function openAudit(opts = {}) {

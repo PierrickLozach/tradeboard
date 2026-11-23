@@ -264,7 +264,7 @@ Put HTTPS in front of it (Cloudflare Tunnel, Caddy…). Sign-in attempts are thr
 ## Tests
 
 ```sh
-npm test                     # 117 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
+npm test                     # 131 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
 npm run test:browser:setup   # once: Playwright + Chromium in test/browser
 npm run test:browser         # 25-step end-to-end test of the interface: every picker tab, chat → follow board, a post → paper trade → his close, the audit trail (live), backtests from the button and the chat, dark mode
 ```
@@ -300,3 +300,8 @@ test/             node:test suites + Playwright UI test
 - Following calls depends on the AI reading posts correctly. Leverage amplifies every misreading, so start on paper and watch Plays for a while.
 - An updated stop on a position whose stop sits on the exchange is watched by Tradeboard; the exchange's first stop order stays until it fires or you cancel it.
 - No deposits ("Add money"): Tradeboard trades on the accounts you connect.
+
+
+## Security
+
+See [SECURITY.md](SECURITY.md): how each OWASP Top 10:2025 risk, each OWASP Top 10 for Agentic Applications risk and the MITRE ATLAS techniques that apply are handled, and where they are tested. `npm test` includes `test/security.test.mjs`; `npm run test:redteam` attacks the chat and the post reader with your real AI models on a copy of your data.

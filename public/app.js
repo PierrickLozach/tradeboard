@@ -1,5 +1,5 @@
 // Tradeboard frontend: boards, chat, plays, canvas wiring, live updates.
-import { api, $, $$, esc, toast, menu, confirmBox, money, num, when, ago } from './js/ui.js';
+import { api, $, $$, esc, toast, menu, confirmBox, money, num, when, ago, safeUrl } from './js/ui.js';
 import { BoardView } from './js/canvas.js';
 import { editSignal, editTrigger, editAction } from './js/editors.js';
 import { openSettings } from './js/settings.js';
@@ -168,7 +168,7 @@ function renderChat() {
     c.innerHTML = `<div class="msg assistant">Tell me the trade you want, in plain words. I turn it into blocks on the board: what to watch, when to fire, what to do.\n\nThe board starts Off and on ${esc((S.state.accounts.find((a) => a.id === b.accountId) || {}).name || 'Paper trading')}. Switch it On when the blocks look right.</div>`;
     return;
   }
-  c.innerHTML = b.chat.map((m) => (m.role === 'user' ? `<div class="msg user">${esc(m.text)}</div>` : `${(m.rules || []).map((r) => `<div class="rule"><div>${esc(r.title)}</div>${r.detail ? `<div class="d">${esc(r.detail)}</div>` : ''}</div>`).join('')}<div class="msg assistant${m.error ? ' error' : ''}">${esc(m.text)}${m.backtestId ? `<div><button class="btn small bt-open" data-act="open-backtest" data-id="${esc(m.backtestId)}">See the backtest</button></div>` : ''}</div>`)).join('') + (S.sending ? '<div class="msg assistant thinking">Thinking</div>' : '');
+  c.innerHTML = b.chat.map((m) => (m.role === 'user' ? `<div class="msg user">${esc(m.text)}</div>` : `${(m.rules || []).map((r) => `<div class="rule"><div>${esc(r.title)}</div>${r.detail ? `<div class="d">${esc(r.detail)}</div>` : ''}</div>`).join('')}<div class="msg assistant${m.error ? ' error' : ''}">${esc(m.text)}${m.backtestId ? `<div><button class="btn small bt-open" data-act="open-backtest" data-id="${esc(m.backtestId)}">See the backtest</button></div>` : ''}${m.undoAt && (b.undoable || []).includes(m.undoAt) ? `<div><button class="btn small bt-open" data-act="undo-chat" data-at="${Number(m.undoAt)}" title="Put the board back as it was before this change">Undo this change</button></div>` : m.undone ? '<div class="muted small">Undone</div>' : ''}</div>`)).join('') + (S.sending ? '<div class="msg assistant thinking">Thinking</div>' : '');
   c.scrollTop = c.scrollHeight;
 }
 
@@ -217,11 +217,11 @@ function renderPlays() {
   };
   const pend = p.pending || [];
   el.innerHTML = `<div class="plays-audit"><button class="linklike" data-act="audit">Full audit trail: every check, AI read and order →</button></div>
-    ${pend.length ? `<div class="section-title">Waiting for his entry</div>${pend.map((w) => `<div class="pos"><div><b>${esc(callLine(w.call))}</b></div><div><button class="btn small" data-act="cancel-pending" data-id="${w.id}">Cancel</button></div><div class="muted">until ${when(w.expiresAt)}${w.evidence?.url ? ` · <a href="${esc(w.evidence.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}</div></div>`).join('')}` : ''}
+    ${pend.length ? `<div class="section-title">Waiting for his entry</div>${pend.map((w) => `<div class="pos"><div><b>${esc(callLine(w.call))}</b></div><div><button class="btn small" data-act="cancel-pending" data-id="${w.id}">Cancel</button></div><div class="muted">until ${when(w.expiresAt)}${w.evidence?.url ? ` · <a href="${safeUrl(w.evidence.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}</div></div>`).join('')}` : ''}
     ${open.length ? `<div class="section-title">Open positions</div>${open.map(posHtml).join('')}` : ''}
     ${closed.length ? `<div class="section-title">Closed · ${pnl >= 0 ? '+' : '−'}${money(Math.abs(pnl), 2)}</div>${closed.slice(0, 20).map(posHtml).join('')}` : ''}
     <div class="section-title">Activity</div>
-    ${p.plays.map((x) => `<div class="play ${x.type}"><div class="h"><span>${esc(label(x.type))}</span><span title="${esc(when(x.at))}">${ago(x.at)}</span></div><div class="t">${esc(x.type === 'call' ? x.text : x.title)}</div>${x.type === 'call' ? '' : `<div>${esc(x.text || '')}</div>`}${x.evidence?.text && ['call', 'skipped', 'waiting'].includes(x.type) ? `<div class="post">“${esc(x.evidence.text.slice(0, 220))}”${x.evidence.url ? ` <a href="${esc(x.evidence.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}</div>` : x.evidence?.url ? ` <a href="${esc(x.evidence.url)}" target="_blank" rel="noopener noreferrer">source</a>` : ''}</div>`).join('') || '<div class="empty-note">Nothing yet. When the board is On, every trade call, trigger and order shows here.</div>'}`;
+    ${p.plays.map((x) => `<div class="play ${x.type}"><div class="h"><span>${esc(label(x.type))}</span><span title="${esc(when(x.at))}">${ago(x.at)}</span></div><div class="t">${esc(x.type === 'call' ? x.text : x.title)}</div>${x.type === 'call' ? '' : `<div>${esc(x.text || '')}</div>`}${x.evidence?.text && ['call', 'skipped', 'waiting'].includes(x.type) ? `<div class="post">“${esc(x.evidence.text.slice(0, 220))}”${x.evidence.url ? ` <a href="${safeUrl(x.evidence.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}</div>` : x.evidence?.url ? ` <a href="${safeUrl(x.evidence.url)}" target="_blank" rel="noopener noreferrer">source</a>` : ''}</div>`).join('') || '<div class="empty-note">Nothing yet. When the board is On, every trade call, trigger and order shows here.</div>'}`;
 }
 const label = (t) => ({ signal: 'Signal matched', call: 'Trade call in a post', trigger: 'Trigger fired', order: 'Order', close: 'Position closed', update: 'Stop / targets moved', waiting: 'Waiting for his entry', skipped: 'Not followed', error: 'Problem', blocked: 'Blocked', notify: 'Notification', board: 'Board' }[t] || t);
 const fmtL = (v) => (v >= 1000 ? Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(+Number(v).toPrecision(6)));
@@ -352,6 +352,7 @@ document.addEventListener('click', async (e) => {
         if (S.tab === 'plays') { renderPlays(); loadPlays(); }
         break;
       case 'toggle-run': await toggleRun(); break;
+      case 'undo-chat': setBoard(await api(`/api/boards/${S.board.id}/undo`, { method: 'POST', body: { at: Number(t.dataset.at) } })); toast('The board is back as it was'); break;
       case 'account-menu': accountMenu(t); break;
       case 'add': {
         if (document.querySelector('.picker')?.dataset.type === t.dataset.type) { closePicker(); break; }

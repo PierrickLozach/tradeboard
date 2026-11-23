@@ -1,5 +1,5 @@
 // Backtest window: run a board over past days and read what would have happened.
-import { api, modal, esc, toast, money, when } from './ui.js';
+import { api, modal, esc, toast, money, when, safeUrl } from './ui.js';
 import { openAudit } from './audit.js';
 import { attachHover } from './charthover.js';
 
@@ -153,11 +153,11 @@ async function showResult(el, id) {
     <div class="section-title">Trades</div>
     ${r.trades.length ? `<div class="bt-table"><table><thead><tr><th>Opened</th><th>Trade</th><th>Entry → exit</th><th>How it ended</th><th class="r">P&amp;L</th></tr></thead><tbody>${r.trades.map((t) => `<tr>
       <td>${when(t.openedAt)}</td>
-      <td><b>${t.side === 'long' ? 'Long' : 'Short'} ${esc(t.asset)}</b> ${t.leverage > 1 ? t.leverage + '×' : ''} ${money(t.margin, 0)}${t.post ? `<div class="bt-post">“${esc(t.post.text.slice(0, 140))}”${t.post.url ? ` <a href="${esc(t.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}</div>` : ''}</td>
+      <td><b>${t.side === 'long' ? 'Long' : 'Short'} ${esc(t.asset)}</b> ${t.leverage > 1 ? t.leverage + '×' : ''} ${money(t.margin, 0)}${t.post ? `<div class="bt-post">“${esc(t.post.text.slice(0, 140))}”${t.post.url ? ` <a href="${safeUrl(t.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}</div>` : ''}</td>
       <td>${money(t.entry)} → ${t.exit == null ? '—' : money(t.exit)}</td>
       <td>${esc(t.reason || '')}${t.closedAt ? `<div class="muted">${when(t.closedAt)}</div>` : ''}</td>
       <td class="r ${t.pnl >= 0 ? 'up' : 'down'}">${sign(t.pnl)}${money(Math.abs(t.pnl), 2)}${t.pnlPct != null ? `<div class="muted">${pct(t.pnlPct)} of margin</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">No trade was opened in this period.</p>'}
-    ${r.calls.length ? `<details class="bt-more"><summary>Trade calls the AI found (${r.calls.length})</summary>${r.calls.map((c) => `<div class="bt-line"><span class="muted">${when(c.at)}</span> <b>${esc(c.text)}</b>${c.post ? ` — “${esc(c.post.text.slice(0, 160))}”${c.post.url ? ` <a href="${esc(c.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}` : ''}</div>`).join('')}</details>` : ''}
+    ${r.calls.length ? `<details class="bt-more"><summary>Trade calls the AI found (${r.calls.length})</summary>${r.calls.map((c) => `<div class="bt-line"><span class="muted">${when(c.at)}</span> <b>${esc(c.text)}</b>${c.post ? ` — “${esc(c.post.text.slice(0, 160))}”${c.post.url ? ` <a href="${safeUrl(c.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}` : ''}</div>`).join('')}</details>` : ''}
     ${r.skipped.length ? `<details class="bt-more"><summary>Not followed, and why (${r.skipped.length})</summary>${r.skipped.map((c) => `<div class="bt-line"><span class="muted">${when(c.at)}</span> ${esc(c.text)}</div>`).join('')}</details>` : ''}
     <details class="bt-more" open><summary>How this was computed</summary><ul class="bt-notes">${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul><p class="muted">Past results do not predict future ones. A backtest cannot see slippage on fast moves, exchange outages or posts deleted since.</p></details>
     <div class="bt-actions"><button class="btn primary" data-rerun title="Same period, posts and AI readings; change the money settings">Re-run…</button><button class="btn" data-again>New backtest</button>${r.auditCount ? `<button class="btn" data-bt-audit>Audit trail (${r.auditCount} events)</button>` : ''}</div>`;

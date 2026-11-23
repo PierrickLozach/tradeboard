@@ -690,3 +690,5 @@ select.inline-select:not([multiple]) { padding: 1px 20px 1px 7px; border-radius:
 @media (max-width: 720px) { .home ul#home-plays { grid-template-columns: 1fr; } .home h1 { font-size: clamp(38px, 11.5vw, 48px); margin-bottom: 18px; } .home-in { margin-top: 9vh; } }
 @media (max-width: 900px) { .home { grid-column: 1 / -1; grid-row: 2 / -1; } }
 .app.at-home #board-name, .app.at-home #account-btn, .app.at-home #run-btn { visibility: hidden; }
+
+.row-btns { display: flex; gap: 8px; flex-wrap: wrap; }

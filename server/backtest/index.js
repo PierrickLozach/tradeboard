@@ -194,7 +194,7 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
     const c = s.config;
     progress(`Collecting what “${s.title}” saw`, 0.05 + (0.25 * i) / Math.max(1, signals.length));
     if (TEXT.includes(c.kind)) {
-      const h = await postsLoader(c, from, to, { fetchImpl, x: main.xSource(), cacheDir, maxPosts, offline, onProgress: (m) => progress(m, 0.1) });
+      const h = await postsLoader(c, from, to, { fetchImpl, blockFetch: main.blockFetch?.(), x: main.xSource(), cacheDir, maxPosts, offline, onProgress: (m) => progress(m, 0.1) });
       posts.set(s.id, h.items);
       notes.push(...h.notes);
       xCost += h.cost; postsFetched += h.fetched;

@@ -1,6 +1,6 @@
 // HTML of the three block types, and the small price chart of an action.
 import { checkEvery, everyOptions, everyLabel, POLLED_KINDS } from './intervals.js';
-import { esc, num, money, when, ago } from './ui.js';
+import { esc, num, money, when, ago, safeUrl } from './ui.js';
 
 export const WIDTH = { signal: 308, trigger: 354, action: 340 };
 export const PORT_Y = 79; // centre of the dot from the top of the block (the dot is at top: 72px, 14 px tall, inside a 1.5 px border)
@@ -71,7 +71,7 @@ function callsCard(n, board, badge) {
   const k = (st.recentCalls || [])[0];
   const more = Math.max(0, (st.recentCalls || []).length - 1);
   const last = k
-    ? `<div class="calls"><div class="call ${k.action}"><b>${callText(k)}</b><div class="q" title="${esc(k.post?.text || '')}">“${esc((k.post?.text || '').slice(0, 160))}”</div><div class="when">${ago(k.post?.at || st.lastMatch?.matchedAt)}${k.post?.url ? ` · <a href="${esc(k.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}${more ? ` · ${more} earlier` : ''}</div></div></div>`
+    ? `<div class="calls"><div class="call ${k.action}"><b>${callText(k)}</b><div class="q" title="${esc(k.post?.text || '')}">“${esc((k.post?.text || '').slice(0, 160))}”</div><div class="when">${ago(k.post?.at || st.lastMatch?.matchedAt)}${k.post?.url ? ` · <a href="${safeUrl(k.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}${more ? ` · ${more} earlier` : ''}</div></div></div>`
     : '<div class="state">No call yet</div>';
   const only = c.assets?.length ? `<span class="badge" title="Only calls on ${esc(c.assets.join(', '))} are followed">${esc(c.assets.join(', '))} only</span>` : '';
   const lead = '';
@@ -97,11 +97,11 @@ export function signalCard(n, board) {
     const next = nr ? `Next report ${new Date(nr.date + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}${nr.epsForecast != null ? ` (EPS est. $${nr.epsForecast})` : ''}` : board.status === 'on' ? 'Watching SEC filings' : 'Off';
     return `${ports('signal')}${head('Signal', statusBadge(st, board))}<div class="title"><span class="lg"><img alt="" src="/api/logo/stock/${encodeURIComponent(c.symbol)}"></span>${esc(n.title)}</div>
       ${detailLine(n, signalText(c))}
-      ${st.lastMatch ? `<div class="state yes">Yes<small title="${esc(st.lastMatch.reason || '')}">${ago(st.lastMatch.matchedAt)}${st.lastMatch.url ? ` · <a href="${esc(st.lastMatch.url)}" target="_blank" rel="noopener noreferrer">${c.kind === 'earnings' ? 'release' : 'transcript'}</a>` : ''}</small></div>` : `<div class="state" ${st.lastNoMatch ? `title="Last report: ${esc(st.lastNoMatch.reason)}"` : ''}>Not yet</div>`}
+      ${st.lastMatch ? `<div class="state yes">Yes<small title="${esc(st.lastMatch.reason || '')}">${ago(st.lastMatch.matchedAt)}${st.lastMatch.url ? ` · <a href="${safeUrl(st.lastMatch.url)}" target="_blank" rel="noopener noreferrer">${c.kind === 'earnings' ? 'release' : 'transcript'}</a>` : ''}</small></div>` : `<div class="state" ${st.lastNoMatch ? `title="Last report: ${esc(st.lastNoMatch.reason)}"` : ''}>Not yet</div>`}
       <div class="meta">${next}</div>${st.error ? `<div class="note">${esc(st.error)}</div>` : ''}`;
   }
   let state;
-  if (isText) state = st.lastMatch ? `<div class="state yes">Yes<small>${ago(st.lastMatch.matchedAt)}${st.lastMatch.url ? ` · <a href="${esc(st.lastMatch.url)}" target="_blank" rel="noopener noreferrer">open</a>` : ''}</small></div><div class="quote" title="${esc(st.lastMatch.text)}">“${esc(st.lastMatch.text.slice(0, 160))}”</div>` : '<div class="state">Not yet</div>';
+  if (isText) state = st.lastMatch ? `<div class="state yes">Yes<small>${ago(st.lastMatch.matchedAt)}${st.lastMatch.url ? ` · <a href="${safeUrl(st.lastMatch.url)}" target="_blank" rel="noopener noreferrer">open</a>` : ''}</small></div><div class="quote" title="${esc(st.lastMatch.text)}">“${esc(st.lastMatch.text.slice(0, 160))}”</div>` : '<div class="state">Not yet</div>';
   else state = `<div class="state ${st.value ? 'yes' : ''}">${st.value ? 'Yes' : 'Not yet'}${st.lastCheck && st.detail ? `<small>${esc(String(st.detail).split(' · ')[0])}</small>` : ''}</div>`;
   return `${ports('signal')}${head('Signal', statusBadge(st, board))}
     <div class="title"><span class="ico">${ICON[c.kind] || '?'}</span>${esc(n.title)}</div>

@@ -166,7 +166,8 @@ export class Audit {
 }
 
 export function toCsv(events) {
-  const cell = (v) => { const s = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  // a cell starting with = + - @ (or tab / CR) would run as a formula in Excel or Numbers: prefix it with '
+  const cell = (v) => { let s = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const head = ['time', 'level', 'type', 'board', 'block', 'run', 'title', 'text', 'ms', 'data'];
   return [head.join(','), ...events.map((e) => [new Date(e.at).toISOString(), e.level, e.type, e.boardId, e.nodeId, e.run, e.title, e.text, e.ms, e.data].map(cell).join(','))].join('\n') + '\n';
 }

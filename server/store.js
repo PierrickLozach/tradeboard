@@ -7,8 +7,10 @@ import crypto from 'node:crypto';
 
 export const DEFAULT_SETTINGS = {
   liveTrading: false,          // global switch: real orders on non-paper accounts
+  allowPrivateUrls: false,     // feed and notification addresses in blocks may point at this computer / the local network
   maxOrderUsd: 5000,           // refuse any single order above this (margin, before leverage)
   maxLeverage: 20,
+  maxOrdersPerHour: 20,        // per board: more positions than this in an hour switches the board Off
   dailyLossLimitUsd: 0,        // 0 = off; stops live actions once realised loss today exceeds it
   defaultProviderId: null,     // AI provider used by the chat and by text signals
   judgeProviderId: null,       // optional cheaper provider for judging posts

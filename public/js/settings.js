@@ -212,11 +212,16 @@ function safetyTab(body, S, refresh) {
       <label class="field"><span>Max leverage</span><input name="maxLeverage" type="number" value="${s.maxLeverage}"></label>
       <label class="field"><span>Daily loss limit (USD, 0 = none)</span><input name="dailyLossLimitUsd" type="number" value="${s.dailyLossLimitUsd}"></label>
     </div>
+    <div class="grid2">
+      <label class="field"><span>Safety stop: positions per board per hour</span><input name="maxOrdersPerHour" type="number" min="0" value="${s.maxOrdersPerHour ?? 20}"><span class="hint">A board that opens more switches itself Off (a loop, a flood of webhooks, a misread post). 0 = no limit.</span></label>
+      <label class="check" style-reset><input type="checkbox" name="allowPrivateUrls" ${s.allowPrivateUrls ? 'checked' : ''}> Let blocks reach this computer and the local network<span class="hint">Feed and notification addresses in blocks can't point at this Mac, your router or other devices unless this is on (a self-hosted RSS bridge or ntfy). Cloud metadata addresses are always refused.</span></label>
+    </div>
     <label class="field"><span>Keep the audit trail for (days)</span><input name="auditDays" type="number" min="1" max="365" value="${s.auditDays || 30}"><span class="hint">Every check, AI read, order and change is written to data/audit on this computer, one file per day (about 4 MB a day for a board checking X every 30 s, compressed to about 0.4 MB once the day is over). Secrets are never written.</span></label>
     <label class="field"><span>Check boards every (seconds)</span><input name="tickSeconds" type="number" min="5" value="${s.tickSeconds}"><span class="hint">Stops and take profits that the exchange does not hold are watched at this pace. Tradeboard must keep running for boards to work.</span></label>
     <p class="hint muted">Limits apply to real-money accounts. Nothing here is financial advice; leverage can lose the whole margin.</p>
-    <div><button class="btn primary" data-save>Save</button></div>`;
+    <div class="row-btns"><button class="btn primary" data-save>Save</button>${S.state.session?.passwordRequired ? '<button class="btn" data-logout title="Ends the session in every browser">Sign out everywhere</button>' : ''}</div>`;
   body.onclick = async (e) => {
+    if (e.target.closest('[data-logout]')) { await api('/api/logout', { method: 'POST' }); location.reload(); return; }
     if (!e.target.closest('[data-save]')) return;
     const v = formValues(body);
     if (v.liveTrading && !s.liveTrading && !(await confirmBox('Allow real orders?', 'Boards on real-money accounts will place real orders when they fire, with the limits set here.', 'Allow real orders', true))) return;

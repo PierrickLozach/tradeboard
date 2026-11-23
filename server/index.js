@@ -43,10 +43,20 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   // ---------- security headers, host check (DNS rebinding), origin check (CSRF), optional password
   const sessionKey = crypto.createHash('sha256').update(box.key).update('session').digest();
   const sign = (v) => v + '.' + crypto.createHmac('sha256', sessionKey).update(v).digest('base64url');
-  const verify = (s) => { if (!s) return false; const i = s.lastIndexOf('.'); const v = s.slice(0, i); const good = sign(v); return good.length === s.length && crypto.timingSafeEqual(Buffer.from(good), Buffer.from(s)) && Number(v) > Date.now(); };
+  // session cookie: "<expiry>:<random id>:<epoch>" signed; signing out bumps the epoch, which ends every session
+  const verify = (s) => {
+    if (!s || s.length > 200) return false;
+    const i = s.lastIndexOf('.'); if (i < 1) return false;
+    const v = s.slice(0, i); const good = sign(v);
+    if (good.length !== s.length || !crypto.timingSafeEqual(Buffer.from(good), Buffer.from(s))) return false;
+    const [exp, , epoch] = v.split(':');
+    return Number(exp) > Date.now() && Number(epoch) === (Number(db.settings.sessionEpoch) || 0);
+  };
+  const newSession = () => sign(`${Date.now() + 30 * 864e5}:${crypto.randomBytes(16).toString('base64url')}:${Number(db.settings.sessionEpoch) || 0}`);
   const cookie = (req, name) => (req.headers.cookie || '').split(/;\s*/).map((c) => c.split('=')).find(([k]) => k === name)?.[1];
   app.use((req, res, next) => {
-    res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Cross-Origin-Opener-Policy': 'same-origin',
+    res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin',
+      'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
       'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
     if (req.path.startsWith('/hooks/')) return next(); // webhooks: any host, authenticated by their secret token
     const host = (req.headers.host || '').replace(/:\d+$/, '');
@@ -54,9 +64,12 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     if (!local && !allowedHosts.includes(host) && !password) return res.status(403).type('text').send('Unknown host. Set ALLOWED_HOSTS (and APP_PASSWORD) to open Tradeboard to other computers.');
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       const origin = req.headers.origin;
-      if (origin && new URL(origin).host !== req.headers.host) return res.status(403).json({ error: 'Cross-site request refused' });
+      let originHost = null;
+      if (origin) { try { originHost = new URL(origin).host; } catch { originHost = '(invalid)'; } } // "null" (sandboxed frames, file:) is refused too
+      if (origin && originHost !== req.headers.host) return res.status(403).json({ error: 'Cross-site request refused' });
       if (!origin && req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({ error: 'Cross-site request refused' });
     }
+    if (req.secure) res.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
     if (password && req.path.startsWith('/api/') && req.path !== '/api/login' && req.path !== '/api/session' && !verify(cookie(req, 'tb_sid'))) return res.status(401).json({ error: 'Sign in first', login: true });
     next();
   });
@@ -163,24 +176,43 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.get('/healthz', (req, res) => res.json({ ok: true, boardsOn: db.boards.filter((b) => b.status === 'on').length, uptime: Math.round(process.uptime()), engine: startEngine }));
   app.get('/api/session', (req, res) => res.json({ passwordRequired: !!password, signedIn: !password || verify(cookie(req, 'tb_sid')) }));
   app.post('/api/login', (req, res) => {
-    const ip = req.ip;
-    const f = fails.get(ip) || { n: 0, until: 0 };
-    if (f.until > Date.now()) return res.status(429).json({ error: 'Too many attempts, wait a minute' });
-    const a = crypto.createHash('sha256').update(String(req.body?.password || '')).digest();
+    const ip = req.ip || '?';
+    const f = fails.get(ip) || { n: 0, until: 0, locks: 0 };
+    if (f.until > Date.now()) return res.status(429).json({ error: `Too many attempts, wait ${Math.ceil((f.until - Date.now()) / 60000)} min` });
+    const a = crypto.createHash('sha256').update(String(req.body?.password || '').slice(0, 1000)).digest();
     const b = crypto.createHash('sha256').update(password).digest();
-    if (!password || !crypto.timingSafeEqual(a, b)) { f.n++; if (f.n >= 5) { f.until = Date.now() + 60000; f.n = 0; } fails.set(ip, f); return res.status(401).json({ error: 'Wrong password' }); }
+    if (!password || !crypto.timingSafeEqual(a, b)) {
+      f.n++;
+      // 5 wrong passwords: locked 1 min, then 2, 4, 8… up to an hour
+      if (f.n >= 5) { f.until = Date.now() + Math.min(3600000, 60000 * 2 ** f.locks); f.locks++; f.n = 0; }
+      fails.delete(ip); fails.set(ip, f);
+      while (fails.size > 1000) fails.delete(fails.keys().next().value);
+      trace({ type: 'system', level: f.until > Date.now() ? 'error' : 'warn', title: f.until > Date.now() ? 'Sign-in locked after wrong passwords' : 'Wrong password', text: `from ${ip}`, data: { ip, lockedUntil: f.until || null } });
+      return res.status(401).json({ error: 'Wrong password' });
+    }
     fails.delete(ip);
+    trace({ type: 'system', level: 'event', title: 'Signed in', text: `from ${ip}`, data: { ip } });
     const secure = req.secure ? '; Secure' : '';
-    res.set('Set-Cookie', `tb_sid=${sign(String(Date.now() + 30 * 864e5))}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 86400}${secure}`).json({ ok: true });
+    res.set('Set-Cookie', `tb_sid=${newSession()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 86400}${secure}`).json({ ok: true });
+  });
+  // signing out ends every session (all browsers)
+  app.post('/api/logout', (req, res) => {
+    db.settings.sessionEpoch = (Number(db.settings.sessionEpoch) || 0) + 1;
+    store.save();
+    trace({ type: 'system', level: 'event', title: 'Signed out everywhere', text: `from ${req.ip}` });
+    res.set('Set-Cookie', 'tb_sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0').json({ ok: true });
   });
 
   // ---------- helpers
-  const wrap = (fn) => async (req, res) => { try { const r = await fn(req, res); if (!res.headersSent) res.json(r ?? { ok: true }); } catch (e) { res.status(e.status || 400).json({ error: e.message }); } };
+  const cleanMsg = (m) => String(m || 'Something went wrong').replaceAll(ROOT, '…').replace(/\/(Users|home|var|private|tmp)\/[^\s'"]+/g, '…').slice(0, 500);
+  const wrap = (fn) => async (req, res) => { try { const r = await fn(req, res); if (!res.headersSent) res.json(r ?? { ok: true }); } catch (e) { if (!res.headersSent) res.status(e.status || 400).json({ error: cleanMsg(e.message) }); } };
   const err = (msg, status = 400) => Object.assign(new Error(msg), { status });
   const getBoard = (id) => db.boards.find((b) => b.id === id) || (() => { throw err('Board not found', 404); })();
   const touch = (b) => { b.updatedAt = Date.now(); store.save(); emit({ type: 'board', board: b }); };
   function publicBoard(b) {
-    const out = structuredClone(b);
+    const { versions, ...rest } = b;
+    const out = structuredClone(rest);
+    out.undoable = (versions || []).map((v) => v.at);
     for (const n of out.nodes) {
       if (n.state) { delete n.state.seen; delete n.state.inbox; delete n.state.per; delete n.state.pending; }
       if (n.type === 'trigger' && n.config.mode === 'schedule') { try { n.next = nextSlot(n.config.schedule, Date.now()); } catch {} }
@@ -228,6 +260,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     return { ai: CATALOGUE, platforms: PLATFORMS, exchanges: exchangesCache, signalKinds: SIGNAL_KINDS, outlets: Object.fromEntries(Object.entries(NEWS_OUTLETS).map(([k, v]) => [k, v.name])), oddsCategories: Object.fromEntries(Object.entries(ODDS_CATEGORIES).map(([k, v]) => [k, v.label])) };
   }));
   app.get('/api/state', wrap(() => ({
+    session: { passwordRequired: !!password },
     movedToCloud,
     hosted: !!process.env.TB_SYNC_URL,
     boards: db.boards.map(boardSummary).sort((a, b) => b.updatedAt - a.updatedAt),
@@ -244,8 +277,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.patch('/api/settings', wrap((req) => {
     const b = req.body || {};
     const s = db.settings;
-    for (const k of ['liveTrading']) if (k in b) s[k] = b[k] === true;
-    for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
+    for (const k of ['liveTrading', 'allowPrivateUrls']) if (k in b) s[k] = b[k] === true;
+    for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds', 'maxOrdersPerHour']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
     if ('panes' in b && b.panes && typeof b.panes === 'object') { const n = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, Number(v) || 0))); s.panes = { side: n(b.panes.side, 110, 360), left: n(b.panes.left, 280, 760) }; }
     if ('checkEverySeconds' in b) s.checkEverySeconds = Math.min(86400, Math.max(15, Number(b.checkEverySeconds) || 300));
     if ('auditDays' in b) { s.auditDays = Math.min(365, Math.max(1, Number(b.auditDays) || 30)); audit.days = s.auditDays; audit.prune(); }
@@ -394,7 +427,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.get('/api/logo/:market/:symbol', async (req, res) => {
     const l = await catalog.logo(req.params.market, req.params.symbol).catch(() => null);
     res.set({ 'cache-control': 'public, max-age=86400', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" });
-    if (!l) return res.type('image/svg+xml').send(letterBadge(req.params.symbol));
+    if (!l || !/^image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon)$/i.test(l.type)) return res.type('image/svg+xml').send(letterBadge(req.params.symbol));
     res.type(l.type).send(l.buf);
   });
 
@@ -591,30 +624,60 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     touch(b);
     let r;
     const beforeNodes = structuredClone(b.nodes);
+    const snapshot = { at: Date.now(), name: b.name, nodes: structuredClone(b.nodes), edges: structuredClone(b.edges) };
     const c0 = Date.now();
     try { r = await chat({ engine, board: b, text, provider: engine.provider() }); }
     catch (e) { r = { reply: `The AI provider failed: ${e.message}`, error: true }; }
     trace({ type: 'ai', boardId: b.id, level: r.error ? 'error' : 'info', title: r.error ? 'Chat: the AI failed' : 'Chat: the AI answered', text: String(r.reply || '').slice(0, 400), ms: Date.now() - c0, data: { purpose: 'chat', message: text, reply: r.reply, changedBoard: !!r.changed, status: r.status, backtest: r.backtest } });
     if (r.changed) { const d = boardDiff(beforeNodes, b); trace({ type: 'config', boardId: b.id, level: 'info', source: 'chat', title: 'The chat changed the board', text: [d.added.length ? `added ${d.added.join(', ')}` : '', d.removed.length ? `removed ${d.removed.join(', ')}` : '', d.changed.length ? `changed ${d.changed.map((c) => `${c.block} (${diffWords(c.changes)})`).join('; ')}` : ''].filter(Boolean).join(' · ') || 'same blocks, new links', data: d }); }
     let reply = r.reply;
+    let undoAt;
     if (r.changed) {
+      // what really changed, written by the app (not by the AI), and a way back (OWASP ASI09, ASI08)
+      const d = boardDiff(beforeNodes, b);
+      const parts = [d.added.length ? `added ${d.added.join(', ')}` : '', d.removed.length ? `removed ${d.removed.join(', ')}` : '', d.changed.length ? `changed ${d.changed.map((c) => `${c.block} (${diffWords(c.changes)})`).join('; ')}` : ''].filter(Boolean);
+      if (parts.length) reply += `\n\nChanges on the board: ${parts.join(' · ')}.`.slice(0, 1500);
+      b.versions = [...(b.versions || []), snapshot].slice(-10);
+      undoAt = snapshot.at;
       const t = await engine.runBoard(b, { test: true }).catch(() => null);
-      const d = describeTest(t);
-      if (d) reply += '\n\n' + d;
+      const tr = describeTest(t);
+      if (tr) reply += '\n\n' + tr;
     }
     if (r.status) setStatus(b, r.status);
     if (r.backtest && b.nodes.some((n) => n.type === 'action')) {
       const days = Math.max(1, Math.min(365, Number(r.backtest.days) || 30));
-      startBacktest(b, { days, startBalance: Number(r.backtest.startBalance) || 10000, changes: r.backtest.changes, perTrade: r.backtest.perTradePct ? { type: 'pct', value: r.backtest.perTradePct } : r.backtest.perTradeUsd ? { type: 'usd', value: r.backtest.perTradeUsd } : null, maxPosts: Math.min(3000, Math.max(400, days * 4)), onDone: (res) => {
+      startBacktest(b, { days, startBalance: Number(r.backtest.startBalance) || 10000, changes: r.backtest.changes, perTrade: r.backtest.perTradePct ? { type: 'pct', value: r.backtest.perTradePct } : r.backtest.perTradeUsd ? { type: 'usd', value: r.backtest.perTradeUsd } : null, maxPosts: Math.min(1500, Math.max(400, days * 4)), onDone: (res) => {
         const s = res.summary;
         b.chat.push({ role: 'assistant', at: Date.now(), backtestId: res.id, text: `Backtest over the last ${days} days${res.params.label ? ` (${res.params.label}; the board itself is unchanged)` : ''}: ${s.verdict.text}\n\n${s.trades} trade${s.trades === 1 ? '' : 's'} (${s.wins} won, ${s.losses} lost${s.openAtEnd ? `, ${s.openAtEnd} still open` : ''})${s.postsRead ? `, ${s.postsRead} posts read, ${s.calls} trade calls found` : ''}.` });
         touch(b);
       }, onError: (e) => { b.chat.push({ role: 'assistant', at: Date.now(), error: true, text: `The backtest failed: ${e.message}` }); touch(b); } });
       reply += `\n\nRunning a backtest over the last ${days} days; the result will appear here in a moment.`;
     }
-    b.chat.push({ role: 'assistant', text: reply, rules: r.rules || [], at: Date.now(), error: r.error || undefined });
+    b.chat.push({ role: 'assistant', text: reply, rules: r.rules || [], at: Date.now(), error: r.error || undefined, undoAt });
+    if (r.refused?.length) trace({ type: 'ai', boardId: b.id, level: 'warn', title: 'Chat: a change was refused by the safety rules', text: r.refused.join(' '), data: { refused: r.refused, message: text } });
     if (b.chat.length > 200) b.chat = b.chat.slice(-200);
     if (b.name === 'New board' && !r.changed && b.chat.length <= 2) b.name = text.slice(0, 48) + (text.length > 48 ? '…' : '');
+    touch(b);
+    return publicBoard(b);
+  }));
+
+  // undo a change made by the chat: the board goes back to how it was just before
+  app.post('/api/boards/:id/undo', wrap((req) => {
+    const b = getBoard(req.params.id);
+    const at = Number(req.body?.at);
+    const i = (b.versions || []).findIndex((v) => v.at === at);
+    if (i < 0) throw err('That change can no longer be undone', 404);
+    const v = b.versions[i];
+    const beforeNodes = structuredClone(b.nodes);
+    // live state (seen posts, positions) stays: only blocks, links and the name go back
+    const state = new Map(b.nodes.map((n) => [n.id, n.state]));
+    b.nodes = v.nodes.map((n) => ({ ...n, state: state.get(n.id) || n.state || {} }));
+    b.edges = v.edges; b.name = v.name;
+    b.versions = b.versions.slice(0, i);
+    for (const m of b.chat) if (m.undoAt && m.undoAt >= at) { m.undone = true; delete m.undoAt; }
+    b.chat.push({ role: 'assistant', at: Date.now(), text: `Undone: the board is back to how it was on ${new Date(at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}.` });
+    const d = boardDiff(beforeNodes, b);
+    trace({ type: 'config', boardId: b.id, level: 'event', source: 'you', title: 'Chat change undone', text: [d.added.length ? `back: ${d.added.join(', ')}` : '', d.removed.length ? `removed: ${d.removed.join(', ')}` : '', d.changed.length ? `restored: ${d.changed.map((c) => c.block).join(', ')}` : ''].filter(Boolean).join(' · '), data: d });
     touch(b);
     return publicBoard(b);
   }));
@@ -624,9 +687,13 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.post('/hooks/:token', (req, res) => {
     const token = req.params.token;
     const now = Date.now();
+    if (!/^[a-z0-9]{12,40}$/.test(token)) return res.status(404).json({ error: 'Unknown webhook' });
+    const all = (hookHits.get('*') || []).filter((t) => now - t < 60000);
+    if (all.length >= 300) return res.status(429).json({ error: 'Too many calls' });
     const h = (hookHits.get(token) || []).filter((t) => now - t < 60000);
     if (h.length >= 30) return res.status(429).json({ error: 'Too many calls' });
-    h.push(now); hookHits.set(token, h);
+    h.push(now); all.push(now); hookHits.delete(token); hookHits.set(token, h); hookHits.set('*', all);
+    while (hookHits.size > 500) hookHits.delete(hookHits.keys().next().value);
     let found = 0;
     const text = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
     for (const b of db.boards) for (const n of b.nodes) {
@@ -660,6 +727,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
 
   // ---------- live events
   app.get('/api/events', (req, res) => {
+    if (clients.size >= 50) return res.status(503).json({ error: 'Too many open windows' });
     res.set({ 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
     res.flushHeaders();
     res.write('retry: 3000\n\n');
@@ -671,6 +739,13 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.use(express.static(path.join(ROOT, 'public'), { index: 'index.html', maxAge: 0 }));
   app.get(/^\/board\/[^/]+$/, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
+  // eslint-disable-next-line no-unused-vars
+  app.use((e, req, res, next) => {
+    const status = e.status || e.statusCode || 500;
+    if (status >= 500) { console.error('[http]', req.method, req.path, e); trace({ type: 'system', level: 'error', title: 'Request failed', text: `${req.method} ${req.path.replace(/\/hooks\/.*/, '/hooks/…')}: ${cleanMsg(e.message)}` }); }
+    if (res.headersSent) return;
+    res.status(status).json({ error: e.type === 'entity.parse.failed' ? 'The request body is not valid JSON' : e.type === 'entity.too.large' ? 'The request is too large' : status >= 500 ? 'Something went wrong (see the audit trail)' : cleanMsg(e.message) });
+  });
 
   if (startEngine) engine.start();
   // a heartbeat file says when the app was last alive; it is removed on a clean stop
@@ -689,6 +764,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.on('unhandledRejection', (e) => { console.error('[unhandled]', e); try { trace({ type: 'system', level: 'error', title: 'Unexpected error', text: String(e?.message || e).slice(0, 300) }); } catch {} });
   const port = Number(process.env.PORT) || 8790;
   const host = process.env.HOST || '127.0.0.1';
   if (!['127.0.0.1', 'localhost', '::1'].includes(host) && !process.env.APP_PASSWORD) {

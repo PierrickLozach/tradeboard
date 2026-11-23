@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { guardedFetch } from './urlguard.js';
+import { steering } from './signals/calls.js';
+import { ALIASES } from './market/index.js';
 // The engine: every tick, for each board that is ON, check its signals, fire triggers,
 // run actions, then watch open positions (stop loss, take profit steps, trailing stop,
 // paper liquidation).
@@ -30,6 +33,8 @@ export class Engine {
     }
   }
   static READS_MAX = 20000;
+  // addresses written in blocks (feed URLs, notification webhooks) go through the SSRF guard
+  blockFetch() { return guardedFetch(tracedFetch(this.fetch), { allowPrivate: () => this.settings.allowPrivateUrls === true }); }
   #remember(key, v, meta) {
     this.verdicts.delete(key); this.verdicts.set(key, v);
     if (meta) { this.aiMeta.delete(key); this.aiMeta.set(key, meta); }
@@ -99,6 +104,8 @@ export class Engine {
 
   async judge(statement, item) {
     const key = this.judgeKey(statement, item);
+    const steer = steering(item.text) || steering(item.context);
+    if (steer) { const v = { match: false, reason: `Not read: the post tries to give the AI instructions (“${steer}”)`, steering: true }; trace({ type: 'ai', level: 'warn', title: 'Post looks like a prompt injection: ignored', text: v.reason, data: { purpose: 'statement', statement, post: aiPost(item), steering: steer } }); return v; }
     if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `AI: ${v.match ? 'the post says it' : 'the post does not say it'}${bt ? '' : ' (already read)'}`, text: v.reason, data: { purpose: 'statement', statement, post: aiPost(item), cached: true, verdict: v, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading posts needs an AI provider (Settings → AI providers)');
@@ -117,6 +124,8 @@ export class Engine {
   // An AI reads one post and returns the trade calls in it (cached per post)
   async extract(item, cfg = {}) {
     const key = this.callsKey(item, cfg);
+    const steer = steering(item.text) || steering(item.context);
+    if (steer) { const v = { calls: [], reason: `Not followed: the post tries to give the AI instructions (“${steer}”)`, steering: true }; trace({ type: 'ai', level: 'warn', title: 'Post looks like a prompt injection: ignored', text: v.reason, data: { purpose: 'calls', post: aiPost(item), steering: steer } }); return v; }
     if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `${v.calls.length ? `AI found ${v.calls.length} trade call${v.calls.length > 1 ? 's' : ''}` : 'AI: no trade call'}${bt ? '' : ' (already read)'}`, text: v.calls.length ? v.calls.map(describeCall).join(' + ') : v.reason, data: { purpose: 'calls', post: aiPost(item), cached: true, kept: v.calls, reason: v.reason, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading trade calls needs an AI provider (Settings → AI providers)');
@@ -128,10 +137,12 @@ export class Engine {
       catch (e) { trace({ type: 'ai', level: 'error', title: 'AI read failed', text: e.message, ms: Date.now() - t0, data: { purpose: 'calls', provider: p.type, model: p.model, post: aiPost(item), error: e.message } }); throw e; }
       try { j = parseJson(r.text); break; } catch (e) {
         trace({ type: 'ai', level: 'warn', title: 'AI answer not in the expected format', text: attempt ? 'giving up' : 'asking again', data: { purpose: 'calls', provider: p.type, model: p.model, answer: r.text } });
-        if (attempt) throw new Error('The AI did not return trade calls in the expected format');
+        // twice unreadable: fail closed (no trade), remembered so it is not paid for again at every check
+        if (attempt) { const v = { calls: [], reason: 'Not followed: the AI answer could not be read', unreadable: true }; trace({ type: 'ai', level: 'warn', title: 'AI answer unreadable: post not followed', text: String(r?.text || '').slice(0, 200), data: { purpose: 'calls', post: aiPost(item) } }); this.#remember(key, v, { provider: p.type, model: p.model }); return v; }
       }
     }
-    const v = { calls: cleanCalls(j, cfg), reason: String(j.reason || '').slice(0, 300) };
+    const v = { calls: cleanCalls(j, cfg, `${item.text}\n${item.context || ''}`, ALIASES), reason: String(j.reason || '').slice(0, 300) };
+    if (cleanCalls.ungrounded) v.reason = `${v.reason}${v.reason ? ' · ' : ''}${cleanCalls.ungrounded} call(s) dropped: the post does not name that asset`.slice(0, 400);
     const raw = Array.isArray(j?.calls) ? j.calls.length : 0;
     const meta = { provider: p.type, model: p.model, usage: usageOf(r.usage), readMs: Date.now() - t0, answer: r.text, droppedByFilters: Math.max(0, raw - v.calls.length) };
     trace({ type: 'ai', level: 'info', title: v.calls.length ? `AI found ${v.calls.length} trade call${v.calls.length > 1 ? 's' : ''}` : 'AI: no trade call', text: v.calls.length ? v.calls.map(describeCall).join(' + ') : v.reason, ms: Date.now() - t0, data: { purpose: 'calls', provider: p.type, model: p.model, usage: usageOf(r.usage), post: aiPost(item), filters: { assets: cfg.assets, sides: cfg.sides, minConfidence: cfg.minConfidence ?? 0.7 }, prompt, answer: r.text, kept: v.calls, droppedByFilters: Math.max(0, raw - v.calls.length), reason: v.reason } });
@@ -144,7 +155,7 @@ export class Engine {
   }
   signalCtx() {
     const ig = this.box.open(this.settings.secrets?.instagram) || {};
-    return { settings: this.settings, market: this.market, catalog: this.catalog, fetch: tracedFetch(this.fetch), judge: (s, i) => this.judge(s, i), extract: (i, c) => this.extract(i, c), x: this.xSource(), instagram: { sessionId: ig.sessionId, rssTemplate: this.settings.instagramRssTemplate }, now: this.now() };
+    return { settings: this.settings, market: this.market, catalog: this.catalog, fetch: tracedFetch(this.fetch), blockFetch: this.blockFetch(), judge: (s, i) => this.judge(s, i), extract: (i, c) => this.extract(i, c), x: this.xSource(), instagram: { sessionId: ig.sessionId, rssTemplate: this.settings.instagramRssTemplate }, now: this.now() };
   }
 
   // ----------------------------------------------------------- one board
@@ -264,7 +275,7 @@ export class Engine {
       if (c.kind === 'notify') {
         if (!/^https?:\/\//.test(c.url || '')) throw new Error('Notification URL missing');
         const text = `${board.name}: ${c.message || a.title}${evidence?.text ? `\n“${evidence.text.slice(0, 200)}”` : ''}`;
-        const r = await tracedFetch(this.fetch)(c.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, content: text, board: board.name, action: a.title, trigger: trigger?.title, evidence }), signal: AbortSignal.timeout(15000) });
+        const r = await this.blockFetch()(c.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, content: text, board: board.name, action: a.title, trigger: trigger?.title, evidence }), signal: AbortSignal.timeout(15000) });
         if (!r.ok) throw new Error('Notification URL answered ' + r.status);
         st.result = 'Sent'; this.log(board, 'notify', a.title, 'Notification sent', { nodeId: a.id });
         return { id: a.id, ok: true };
@@ -317,6 +328,21 @@ export class Engine {
     if (amount.type === 'pct') usd = ((await broker.balance()).free * amount.value) / 100;
     return Math.floor(usd * 100) / 100;
   }
+  // a board that opens too many positions in an hour is stopped: a loop, a flood of webhooks or a steered AI
+  // cannot keep trading (OWASP ASI08 cascading failures, ASI10 rogue agents); the person switches it on again
+  circuitBreaker(board) {
+    if (this.dryRun) return;
+    const max = Number(this.settings.maxOrdersPerHour ?? 20);
+    if (!(max > 0)) return;
+    const since = this.now() - 3600000;
+    const n = this.db.positions.filter((p) => p.boardId === board.id && (p.openedAt || 0) > since).length + (this.db.options || []).filter((p) => p.boardId === board.id && (p.openedAt || 0) > since).length;
+    if (n < max) return;
+    board.status = 'off';
+    this.log(board, 'error', 'Safety stop', `${n} positions opened in the last hour (limit ${max}, Settings → Safety): the board was switched Off. Check it, then switch it On again.`);
+    trace({ type: 'system', boardId: board.id, level: 'error', title: 'Safety stop: board switched Off', text: `${n} positions in an hour (limit ${max})`, data: { opened: n, limit: max } });
+    this.emit({ type: 'board', board });
+    throw new Blocked(`Safety stop: ${n} positions opened in the last hour (limit ${max}). The board was switched Off.`);
+  }
   guardLive(live, usd, leverage) {
     if (!live) return;
     if (!this.settings.liveTrading) throw new Blocked('Live trading is off (Settings → Safety). Nothing was sent.');
@@ -332,6 +358,7 @@ export class Engine {
     const acct = this.account(o.accountId);
     const broker = this.broker(o.accountId);
     const live = broker.live;
+    this.circuitBreaker(board);
     this.guardLive(live, o.usd, o.leverage);
     if (!(o.usd > 0)) throw new Error('Amount must be above 0');
     const { price } = await this.market.price(o.asset);
