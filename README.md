@@ -27,6 +27,14 @@ Boards only run while `npm start` is running.
 
 **Light and dark mode:** the sun/moon button at the top right switches them (the gear next to it opens Settings). At first it follows the system setting; your choice is remembered in this browser.
 
+## Hosting on Cloudflare
+
+Tradeboard can run on Cloudflare Containers, so it keeps checking and trading when this Mac is off:
+one container runs the app unchanged, and a Worker keeps it awake, stores its data and puts it on the web
+behind a password. It costs about $12 a month (Workers Paid $5 + usage). See
+[deploy/cloudflare/DEPLOY.md](deploy/cloudflare/DEPLOY.md); `node deploy/cloudflare/tools/setup.mjs` does
+everything once the plan is upgraded. The `Dockerfile` also runs on any Docker host.
+
 ## Following a trader ("follow his recommendations")
 
 Type it the way you would say it:
@@ -248,7 +256,7 @@ Put HTTPS in front of it (Cloudflare Tunnel, Caddy…). Sign-in attempts are thr
 ## Tests
 
 ```sh
-npm test                     # 109 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
+npm test                     # 113 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
 npm run test:browser:setup   # once: Playwright + Chromium in test/browser
 npm run test:browser         # 23-step end-to-end test of the interface: every picker tab, chat → follow board, a post → paper trade → his close, the audit trail (live), backtests from the button and the chat, dark mode
 ```

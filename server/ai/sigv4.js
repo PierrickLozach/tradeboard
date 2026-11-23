@@ -53,6 +53,10 @@ function readIni(file) {
 
 // Credentials of a named profile in ~/.aws (static keys only; SSO profiles are not supported here)
 export function profileCredentials(profile = 'default', home = os.homedir()) {
+  const file = process.env.AWS_SHARED_CREDENTIALS_FILE || path.join(home, '.aws', 'credentials');
+  if (!fs.existsSync(file) && process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
+    return { accessKeyId: process.env.AWS_ACCESS_KEY_ID, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY, sessionToken: process.env.AWS_SESSION_TOKEN || undefined, region: process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || undefined };
+  }
   const creds = readIni(process.env.AWS_SHARED_CREDENTIALS_FILE || path.join(home, '.aws', 'credentials'))[profile] || {};
   const conf = readIni(process.env.AWS_CONFIG_FILE || path.join(home, '.aws', 'config'))[profile] || {};
   const c = { ...conf, ...creds };

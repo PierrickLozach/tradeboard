@@ -1,0 +1,28 @@
+{
+  // Tradeboard on Cloudflare Containers (needs the Workers Paid plan, $5/month + usage). See DEPLOY.md.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tradeboard",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // the domain comes later, like quicktou.ch:
+  // "routes": [{ "pattern": "trade.example.com", "custom_domain": true }],
+  "containers": [
+    {
+      "name": "tradeboard",
+      "class_name": "Tradeboard",
+      "scheduling_policy": "durable_object",
+      "images": { "base": { "dockerfile": "../../Dockerfile", "build_context": "../.." } }
+    }
+  ],
+  "durable_objects": { "bindings": [{ "name": "TRADEBOARD", "class_name": "Tradeboard" }] },
+  "exports": {
+    "Tradeboard": { "type": "durable-object", "storage": "sqlite", "container": "tradeboard" },
+    "StoreGateway": { "type": "worker" }
+  },
+  // a second wake-up path in case the minute alarm is ever lost
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "vars": { "MEMORY_MIB": "1024" },
+  "observability": { "enabled": true }
+}

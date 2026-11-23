@@ -182,6 +182,7 @@ async function bedrock(p, req, f) {
   let keys = null;
   const auth = p.auth || 'keys';
   if (auth === 'profile') { keys = profileCredentials(p.profile || 'default'); region = region || keys.region; }
+  if (!region) throw new AIError('Bedrock: no region (set it on the provider, or AWS_REGION when hosted)');
   if (auth === 'keys') {
     if (!p.accessKeyId || !p.secretAccessKey) throw new AIError('Access key ID and secret access key are required');
     keys = { accessKeyId: p.accessKeyId, secretAccessKey: p.secretAccessKey, sessionToken: p.sessionToken };
@@ -199,7 +200,7 @@ async function bedrock(p, req, f) {
   let headers = { 'content-type': 'application/json', accept: 'application/json' };
   if (auth === 'apikey') headers.authorization = 'Bearer ' + p.bedrockApiKey;
   else if (auth === 'oauth') headers.authorization = 'Bearer ' + await oauthToken(p, f);
-  else headers = signRequest({ method: 'POST', url, headers, body, service: 'bedrock', region, ...keys });
+  else headers = signRequest({ method: 'POST', url, headers, body, service: 'bedrock', accessKeyId: keys?.accessKeyId, secretAccessKey: keys?.secretAccessKey, sessionToken: keys?.sessionToken, region });
   const j = await post(f, url, headers, body);
   const t = (j.output?.message?.content || []).map((c) => c.text || '').join('');
   return { text: t, usage: j.usage };

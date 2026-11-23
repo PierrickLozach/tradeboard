@@ -23,7 +23,7 @@ function defaultFetch() { installNetwork(); return resilientFetch(); }
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ACCOUNT_SECRETS = ['apiKey', 'secret', 'password', 'uid', 'walletAddress', 'privateKey', 'login', 'twofa', 'token'];
 
-export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'data'), fetchImpl = defaultFetch(), startEngine = true, password = process.env.APP_PASSWORD || '', allowedHosts = (process.env.ALLOWED_HOSTS || '').split(',').filter(Boolean) } = {}) {
+export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'data'), fetchImpl = defaultFetch(), startEngine = true, movedToCloud = null, password = process.env.APP_PASSWORD || '', allowedHosts = (process.env.ALLOWED_HOSTS || '').split(',').filter(Boolean) } = {}) {
   const store = new Store(dataDir);
   const box = new SecretBox(dataDir);
   const market = new Market({ exchange: store.data.settings.marketExchange, fetchImpl });
@@ -159,6 +159,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.use('/hooks', express.text({ type: () => true, limit: '64kb' }));
 
   const fails = new Map();
+  app.get('/healthz', (req, res) => res.json({ ok: true, boardsOn: db.boards.filter((b) => b.status === 'on').length, uptime: Math.round(process.uptime()), engine: startEngine }));
   app.get('/api/session', (req, res) => res.json({ passwordRequired: !!password, signedIn: !password || verify(cookie(req, 'tb_sid')) }));
   app.post('/api/login', (req, res) => {
     const ip = req.ip;
@@ -214,6 +215,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     return { ai: CATALOGUE, platforms: PLATFORMS, exchanges: exchangesCache, signalKinds: SIGNAL_KINDS, outlets: Object.fromEntries(Object.entries(NEWS_OUTLETS).map(([k, v]) => [k, v.name])), oddsCategories: Object.fromEntries(Object.entries(ODDS_CATEGORIES).map(([k, v]) => [k, v.label])) };
   }));
   app.get('/api/state', wrap(() => ({
+    movedToCloud,
+    hosted: !!process.env.TB_SYNC_URL,
     boards: db.boards.map(boardSummary).sort((a, b) => b.updatedAt - a.updatedAt),
     providers: db.providers.map(publicProvider),
     accounts: [{ ...PAPER_ACCOUNT, secrets: {} }, ...db.accounts.map(publicAccount)],
@@ -664,9 +667,31 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(`HOST=${host} opens Tradeboard to the network: set APP_PASSWORD too.`);
     process.exit(1);
   }
-  const { app, shutdown } = createApp();
+  const dataDir = process.env.TB_DATA || path.join(ROOT, 'data');
+  // hosted: the data folder lives in a remote store (deploy/cloudflare); restore it before anything reads it
+  let sync = null;
+  if (process.env.TB_SYNC_URL) {
+    const { DataSync } = await import('./sync.js');
+    sync = new DataSync({ dir: dataDir, url: process.env.TB_SYNC_URL });
+    try { const r = await sync.restore(); console.log(`Restored ${r.files} file(s), ${(r.bytes / 1024).toFixed(0)} KB from the store`); }
+    catch (e) { console.error('[sync]', e.message); process.exit(1); }
+  }
+  // after a move to the cloud, this copy no longer trades (two copies would place every order twice)
+  let moved = null;
+  if (!process.env.TB_SYNC_URL && !process.env.TB_FORCE_LOCAL) { try { moved = JSON.parse(fs.readFileSync(path.join(dataDir, '.moved-to-cloud'), 'utf8')); } catch {} }
+  if (moved) console.warn(`Boards run in the cloud since ${new Date(moved.at).toLocaleString('en-GB')} (${moved.url}): this copy does not check or trade. TB_FORCE_LOCAL=1 overrides.`);
+  const { app, shutdown } = createApp({ dataDir, startEngine: !moved, movedToCloud: moved });
   const server = app.listen(port, host, () => console.log(`Tradeboard on http://${host === '::1' ? '[::1]' : host}:${port}`));
-  const stop = () => { shutdown(); server.close(); process.exit(0); };
+  sync?.start();
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    shutdown();
+    if (sync) { try { await sync.stop(); console.log('[sync] saved'); } catch (e) { console.error('[sync] final save failed:', e.message); } }
+    server.close();
+    process.exit(0);
+  };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 }

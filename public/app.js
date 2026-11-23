@@ -174,6 +174,7 @@ const H = { connected: true, aliveAt: 0, board: null, lastCheckSeen: 0 };
 function healthOf() {
   const b = S.board;
   const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${Math.max(1, s)} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+  if (S.state?.movedToCloud) return ['idle', 'Moved to the cloud · this copy does not trade', `Your boards run at ${S.state.movedToCloud.url} since ${new Date(S.state.movedToCloud.at).toLocaleString('en-GB')}. Delete data/.moved-to-cloud to run them here again.`];
   if (!H.connected) return ['bad', 'Tradeboard is not answering', 'The app has stopped or this page lost its connection. Retrying…'];
   if (H.aliveAt && Date.now() - H.aliveAt > 60000) return ['bad', 'No news from Tradeboard', `Last sign of life ${ago(H.aliveAt)}`];
   if (!b) return ['ok', 'Running', ''];
