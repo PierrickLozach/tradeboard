@@ -51,6 +51,25 @@
         <button type="submit" class="send" id="send-btn">Send</button>
       </form>
     </section>
+    <main class="home" id="home" hidden aria-label="Home">
+      <div class="home-in">
+        <h1>Build your trading edge</h1>
+        <p class="home-lede">Describe a trade in plain words. Tradeboard turns it into signals, triggers and actions, backtests it on the past, and runs it for you.</p>
+        <form class="home-form" id="home-form">
+          <span class="home-idea" aria-hidden="true"></span>
+          <textarea id="home-input" rows="3" aria-label="Describe a trade"></textarea>
+          <button class="home-go" type="submit">Build it</button>
+        </form>
+        <div class="home-boards" hidden>
+          <p class="home-eyebrow home-eyebrow-l">Your boards</p>
+          <ul id="home-list"></ul>
+        </div>
+        <section class="home-plays">
+          <p class="home-eyebrow">Start from a play</p>
+          <ul id="home-plays"></ul>
+        </section>
+      </div>
+    </main>
     <main class="canvas" id="canvas">
       <div class="toolbar">
         <button class="btn" data-act="add" data-type="signal">+ Signal</button>

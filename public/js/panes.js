@@ -5,9 +5,23 @@ const DEF = { side: 160, left: 380 };
 const LIM = { side: [110, 360], left: [280, 760] };
 const MIN_CANVAS = 420;
 
+// widths are saved in this browser at once (no jump at the next load) and in the app (Settings), so other
+// browsers and computers that open Tradeboard get them too
 export function initPanes(app) {
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } })();
   const w = { side: saved.side ?? DEF.side, left: saved.left ?? DEF.left };
+  // sent at once when a drag ends; arrow keys are grouped (300 ms); anything pending is sent when the page is left.
+  // keepalive lets the request finish even if the page reloads or closes right after.
+  let serverTimer = null, pending = false;
+  const send = () => {
+    clearTimeout(serverTimer); serverTimer = null;
+    if (!pending) return;
+    pending = false;
+    fetch('/api/settings', { method: 'PATCH', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ panes: { side: w.side, left: w.left } }) }).catch(() => {});
+  };
+  const saveServer = (now = false) => { pending = true; clearTimeout(serverTimer); if (now) send(); else serverTimer = setTimeout(send, 300); };
+  addEventListener('pagehide', send);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') send(); });
   const clamp = (name, v) => {
     const [lo, hi] = LIM[name];
     const other = name === 'side' ? w.left : w.side;
@@ -24,7 +38,7 @@ export function initPanes(app) {
       bar.setAttribute('aria-valuemax', String(LIM[name][1]));
     }
   };
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(w)); } catch {} };
+  const save = (now = false) => { try { localStorage.setItem(KEY, JSON.stringify(w)); } catch {} saveServer(now); };
   for (const [name, label] of [['side', 'Resize the boards list'], ['left', 'Resize the chat']]) {
     const bar = document.createElement('div');
     bar.className = 'pane-bar';
@@ -48,10 +62,10 @@ export function initPanes(app) {
       w[name] = clamp(name, startW + e.clientX - startX);
       apply();
     });
-    const end = (e) => { if (bar.hasPointerCapture?.(e.pointerId)) bar.releasePointerCapture(e.pointerId); app.classList.remove('resizing'); save(); window.dispatchEvent(new Event('resize')); };
+    const end = (e) => { if (bar.hasPointerCapture?.(e.pointerId)) bar.releasePointerCapture(e.pointerId); app.classList.remove('resizing'); save(true); window.dispatchEvent(new Event('resize')); };
     bar.addEventListener('pointerup', end);
     bar.addEventListener('pointercancel', end);
-    bar.addEventListener('dblclick', () => { w[name] = clamp(name, DEF[name]); apply(); save(); window.dispatchEvent(new Event('resize')); });
+    bar.addEventListener('dblclick', () => { w[name] = clamp(name, DEF[name]); apply(); save(true); window.dispatchEvent(new Event('resize')); });
     bar.addEventListener('keydown', (e) => {
       const step = e.shiftKey ? 40 : 10;
       if (e.key === 'ArrowLeft') w[name] = clamp(name, w[name] - step);
@@ -63,7 +77,17 @@ export function initPanes(app) {
       apply(); save();
     });
   }
-  // keep the workspace usable when the window gets smaller
-  window.addEventListener('resize', () => { w.left = clamp('left', w.left); w.side = clamp('side', w.side); apply(); });
+  // keep the workspace usable when the window gets smaller (shown narrower, the saved widths stay)
+  window.addEventListener('resize', () => { const keep = { ...w }; w.left = clamp('left', w.left); w.side = clamp('side', w.side); apply(); Object.assign(w, keep); });
   apply();
+  // the widths saved in the app win over this browser's copy (another browser may have changed them)
+  return {
+    fromSettings(p) {
+      if (!p || (p.side === w.side && p.left === w.left)) return;
+      w.side = p.side ?? w.side; w.left = p.left ?? w.left;
+      try { localStorage.setItem(KEY, JSON.stringify(w)); } catch {}
+      apply();
+      window.dispatchEvent(new Event('resize'));
+    }
+  };
 }

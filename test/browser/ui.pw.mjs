@@ -79,8 +79,21 @@ page.on('dialog', (d) => d.accept());
 
 try {
   await page.goto(base);
+  // "/" is the landing page: headline, one box, plays to start from; no board yet, so no "Your boards"
+  await page.waitForSelector('#home:not([hidden]) h1:has-text("Build your trading edge")');
+  assert.ok(await page.locator('.home-boards').isHidden(), 'no boards yet');
+  assert.equal(await page.locator('#home-plays li').count(), 6);
+  assert.ok((await page.textContent('.home-idea')).length > 20, 'an example idea shows in the empty box');
+  await page.click('#home-plays li:nth-child(3) button');
+  assert.equal(await page.inputValue('#home-input'), 'Every Monday at 9:00, buy $100 of ETH', 'a play fills the box');
+  assert.ok(await page.locator('.home-idea').isHidden(), 'the idea hides once the box has text');
+  await page.fill('#home-input', '');
+  await page.click('[data-act=toggle-side]');
+  await page.click('.side [data-act=new-board]');
+  await page.waitForSelector('#home', { state: 'hidden' });
+  assert.match(new URL(page.url()).pathname, /^\/board\//, '+ New board opens a new board');
   await page.waitForSelector('.example');
-  ok('empty board shows examples');
+  ok('landing page: headline, idea in the box, plays fill it; + New board opens an empty board with examples');
 
   // ---- settings: add the AI provider through the form (Bedrock fields first, then custom)
   await page.click('.top [data-act=settings]');
@@ -415,9 +428,47 @@ try {
   }
   ok('audit trail: orders, calls, triggers and your changes; every AI read with the post and raw answer; broker calls; new events appear live; one block at a time');
 
+  // ---- the logo goes to the landing page; boards are listed there; Back and a row return to the board; Build it builds
+  {
+    const boardUrl = page.url();
+    await page.click('.brand');
+    await page.waitForSelector('#home:not([hidden]) .home-boards:not([hidden]) li');
+    assert.equal(new URL(page.url()).pathname, '/');
+    assert.ok(await page.locator('#home-list li').count() >= 2, 'the boards made so far are listed');
+    assert.ok(await page.isVisible('#home-list li span:has-text("Running"), #home-list li span:has-text("Not started"), #home-list li span:has-text("Off")'));
+    await page.goBack();
+    await page.waitForURL(boardUrl);
+    await page.waitForSelector('#home', { state: 'hidden' });
+    await page.click('.brand');
+    const id = new URL(boardUrl).pathname.split('/').pop();
+    await page.click(`#home-list a[data-id="${id}"]`);
+    await page.waitForURL(boardUrl);
+    await page.waitForSelector('#home', { state: 'hidden' });
+    // Build it: a new board, and the text goes to the chat
+    await page.click('.brand');
+    const before = (await api('/api/boards')).length;
+    await page.fill('#home-input', 'Every Monday at 9:00, buy $100 of ETH');
+    await page.click('.home-go');
+    await page.waitForSelector('#home', { state: 'hidden' });
+    await page.waitForSelector('.msg.user:has-text("Every Monday at 9:00, buy $100 of ETH")');
+    assert.equal((await api('/api/boards')).length, before + 1, 'Build it made a board');
+    const madeUrl = page.url();
+    // delete it from the landing page
+    await page.click('.brand');
+    const madeId = new URL(madeUrl).pathname.split('/').pop();
+    await page.click(`#home-list button[data-id="${madeId}"]`);
+    await page.click('.modal [data-m=ok]');
+    await page.waitForFunction((x) => !document.querySelector(`#home-list a[data-id="${x}"]`), madeId);
+    assert.equal((await api('/api/boards')).length, before);
+    await page.goto(boardUrl);
+    await page.waitForSelector('.node');
+  }
+  ok('the logo opens the landing page with every board; Back and a row return to it; Build it makes a board and sends the text; delete from the list');
+
   // ---- every picker tab on a fresh board
   await page.goto(base);
-  await page.click('[data-act=new-board]');
+  await page.click('[data-act=toggle-side]');
+  await page.click('.side [data-act=new-board]');
   await page.waitForSelector('.example');
   const addSig = async (tab) => { await page.click('[data-act=add][data-type=signal]'); await page.click(`.pk-tabs button:has-text("${tab}")`); };
   await addSig('Company reports');
@@ -637,6 +688,19 @@ try {
     await page.waitForSelector('.node');
     assert.equal(await width('.left'), 320, 'kept after a reload');
     assert.equal(await width('.side'), side0 + 60);
+    // saved in the app too: another browser (empty storage) opens with the same widths
+    let saved;
+    for (let i = 0; i < 30; i++) { saved = (await api('/api/state')).settings.panes; if (saved?.left === 320) break; await page.waitForTimeout(100); }
+    assert.deepEqual(saved, { side: side0 + 60, left: 320 }, 'saved in the app even though the page reloaded right after');
+    {
+      const other = await browser.newContext({ viewport: page.viewportSize() });
+      const p2 = await other.newPage();
+      await p2.goto(page.url());
+      await p2.waitForSelector('.node');
+      await p2.waitForFunction(() => Math.round(document.querySelector('.left').getBoundingClientRect().width) === 320);
+      assert.equal(await p2.locator('.side').evaluate((e) => Math.round(e.getBoundingClientRect().width)), side0 + 60);
+      await other.close();
+    }
     await page.locator('.pane-bar[data-pane=left]').dblclick();
     await page.locator('.pane-bar[data-pane=side]').dblclick();
     assert.equal(await width('.left'), 380, 'double-click resets');
@@ -647,7 +711,7 @@ try {
     assert.ok(Math.abs(bar.x + bar.width / 2 - 380) <= 1, 'the chat bar moves to the left edge of the hidden list');
     await page.click('[data-act=toggle-side]');
   }
-  ok('panes resize with the bars between them (drag, keyboard, double-click to reset, remembered)');
+  ok('panes resize with the bars between them (drag, keyboard, double-click to reset), saved in the browser and in the app');
 
   // ---- picker screenshots like Blink
   await page.click('[data-act=add][data-type=signal]');

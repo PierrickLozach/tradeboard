@@ -137,6 +137,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     if ((x = p.match(/^\/api\/boards\/([^/]+)\/chat$/))) return { boardId: x[1], title: 'Chat message', text: String(b.text || '').slice(0, 300) };
     if (m === 'DELETE' && (x = p.match(/^\/api\/pending\/([^/]+)$/))) { const w = (db.pending || []).find((y) => y.id === x[1]); return { boardId: w?.boardId, nodeId: w?.actionId, title: 'Waiting entry cancelled by hand' }; }
     if (m === 'POST' && (x = p.match(/^\/api\/positions\/([^/]+)\/close$/))) { const ps = db.positions.find((y) => y.id === x[1]); return { boardId: ps?.boardId, nodeId: ps?.actionId, level: 'event', title: 'Position closed by hand', text: ps ? `${ps.side} ${ps.asset.symbol}` : '' }; }
+    if (p === '/api/settings' && Object.keys(b).every((k) => k === 'panes')) return null; // pane widths: not worth an audit line
     if (p === '/api/settings') {
       const was = structuredClone({ ...db.settings, secrets: undefined });
       return { level: 'liveTrading' in b ? 'event' : 'info', before: () => was, after: (w) => {
@@ -188,7 +189,19 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     out.pending = (db.pending || []).filter((w) => w.boardId === b.id && w.status === 'waiting');
     return out;
   }
-  const boardSummary = (b) => ({ id: b.id, name: b.name, status: b.status, updatedAt: b.updatedAt, accountId: b.accountId });
+  const boardSummary = (b) => {
+    const pos = db.positions.filter((p) => p.boardId === b.id);
+    const open = pos.filter((p) => p.status === 'open');
+    const closed = pos.filter((p) => p.status === 'closed');
+    // the last thing that happened: a call, an order or a close (errors show only while the signal still fails)
+    const lastPlay = db.plays.findLast?.((p) => p.boardId === b.id && ['order', 'close', 'call'].includes(p.type));
+    return { id: b.id, name: b.name, status: b.status, updatedAt: b.updatedAt, accountId: b.accountId, account: b.accountId === 'paper' || !b.accountId ? 'Paper trading' : db.accounts.find((a) => a.id === b.accountId)?.name || 'Account',
+      blocks: { signal: b.nodes.filter((n) => n.type === 'signal').length, trigger: b.nodes.filter((n) => n.type === 'trigger').length, action: b.nodes.filter((n) => n.type === 'action').length },
+      signals: b.nodes.filter((n) => n.type === 'signal').map((n) => n.title).slice(0, 3),
+      open: open.length, unrealized: open.reduce((s2, p) => s2 + (p.unrealized || 0), 0), realized: closed.reduce((s2, p) => s2 + (p.pnl || 0), 0), trades: closed.length,
+      lastActivity: lastPlay ? { at: lastPlay.at, type: lastPlay.type, text: String(lastPlay.text || '').slice(0, 140) } : null,
+      error: b.nodes.find((n) => n.state?.error)?.state.error || null };
+  };
   const publicProvider = (p) => {
     const sec = box.open(p.secrets) || {};
     return { id: p.id, name: p.name, type: p.type, model: p.model, config: p.config, secrets: Object.fromEntries(Object.entries(sec).filter(([, v]) => v).map(([k, v]) => [k, mask(v)])) };
@@ -233,6 +246,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     const s = db.settings;
     for (const k of ['liveTrading']) if (k in b) s[k] = b[k] === true;
     for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
+    if ('panes' in b && b.panes && typeof b.panes === 'object') { const n = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, Number(v) || 0))); s.panes = { side: n(b.panes.side, 110, 360), left: n(b.panes.left, 280, 760) }; }
     if ('checkEverySeconds' in b) s.checkEverySeconds = Math.min(86400, Math.max(15, Number(b.checkEverySeconds) || 300));
     if ('auditDays' in b) { s.auditDays = Math.min(365, Math.max(1, Number(b.auditDays) || 30)); audit.days = s.auditDays; audit.prune(); }
     if (s.tickSeconds && s.tickSeconds < 5) s.tickSeconds = 5;

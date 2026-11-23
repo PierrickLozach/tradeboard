@@ -28,25 +28,98 @@ const view = new BoardView({
   }
 });
 
-async function refreshState() { S.state = await api('/api/state'); setCardSettings(S.state.settings); setEditorSettings(S.state.settings); renderRecents(); renderTop(); if (S.board) view.render(); }
+async function refreshState() { S.state = await api('/api/state'); panes?.fromSettings(S.state.settings?.panes); setCardSettings(S.state.settings); setEditorSettings(S.state.settings); renderRecents(); renderTop(); if (S.board) view.render(); }
 
 async function boot() {
   const sess = await fetch('/api/session').then((r) => r.json());
   if (!sess.signedIn) { (await import('./js/ui.js')).showLogin(); return; }
   [S.meta] = await Promise.all([api('/api/meta'), refreshState()]);
   const m = location.pathname.match(/^\/board\/([^/]+)/);
-  let id = m?.[1];
-  if (!id || !S.state.boards.some((b) => b.id === id)) id = S.state.boards[0]?.id;
-  if (id) await openBoard(id); else await newBoard();
+  const id = m?.[1];
+  if (id && S.state.boards.some((b) => b.id === id)) await openBoard(id, false);
+  else { if (location.pathname !== '/') history.replaceState({}, '', '/'); await showHome(false); }
   if (!S.state.providers.length) setTimeout(() => toast('Connect an AI provider in Settings to use the chat'), 800);
   events();
 }
 
+// ------------------------------------------------------------------ home (the landing page, /)
+// like board.blink.cash: a headline, one box to describe a trade, your boards, and plays to start from
+const IDEAS = [
+  'The second @DrProfitCrypto posts a trade call, follow it at 5× with $100',
+  'If NVIDIA beats earnings by 5% and the stock still drops, buy $1,000 of it with a 10% stop',
+  'When Polymarket puts a December Fed cut above 75%, long the Nasdaq 3× with $500',
+  'If Bitcoin breaks $70,000, long BTC 3× with a 4% stop',
+  'Every Monday at 9:00, buy $100 of ETH',
+  'When RSI on SOL 4h goes below 30, open a $500 long at 3× with a 4% stop',
+  'Close everything if the S&P 500 falls 3% in a day'
+];
+const PLAYS = [
+  { title: 'Follow a trader’s calls on X', by: 'Social media · trade calls', coin: 'X', text: 'The second @DrProfitCrypto posts a trade call, follow it in futures at 5× with $100 per trade and a 5% stop when he gives none' },
+  { title: 'Buy the dip on Bitcoin', by: 'Market · price move', coin: '₿', text: 'When BTC drops 5% in a day, buy $200 of BTC' },
+  { title: 'Weekly ETH savings', by: 'Schedule', coin: 'Ξ', text: 'Every Monday at 9:00, buy $100 of ETH' },
+  { title: 'Oversold SOL bounce', by: 'Market · RSI', coin: 'S', text: 'When RSI on SOL 4h goes below 30, open a $500 long at 3x with a 4% stop' },
+  { title: 'Trade the Fed decision', by: 'Prediction markets · Polymarket', coin: '%', text: 'When Polymarket puts a December Fed cut above 75%, long the Nasdaq 3× with $500' },
+  { title: 'Earnings surprise on NVIDIA', by: 'Company reports · earnings', coin: 'N', text: 'If NVIDIA beats the EPS estimate, buy $1,000 of NVDA with a 10% stop' }
+];
+let ideaTimer = null, ideaAt = 0;
+async function showHome(push = true) {
+  if (push && location.pathname !== '/') history.pushState({}, '', '/');
+  S.board = null;
+  document.getElementById('app').classList.add('at-home');
+  $('#home').hidden = false;
+  document.title = 'Tradeboard';
+  renderHomeIdea();
+  clearInterval(ideaTimer);
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) ideaTimer = setInterval(() => { if ($('#home').hidden) return clearInterval(ideaTimer); ideaAt = (ideaAt + 1) % IDEAS.length; renderHomeIdea(); }, 4200);
+  $('#home-plays').innerHTML = PLAYS.map((p, i) => `<li><button type="button" data-act="home-play" data-i="${i}"><span class="hp-head"><span class="hp-ico">${esc(p.coin)}</span><em>Try it</em></span><b>${esc(p.title)}</b><span class="hp-text">${esc(p.text)}</span><i>${esc(p.by)}</i></button></li>`).join('');
+  const boards = await api('/api/boards').catch(() => []);
+  S.homeBoards = boards;
+  renderHome();
+  renderRecents();
+  renderHealth();
+  setTimeout(() => $('#home-input')?.focus({ preventScroll: true }), 30);
+}
+function renderHomeIdea() {
+  const el = $('.home-idea');
+  if (!el) return;
+  el.hidden = !!$('#home-input').value;
+  el.textContent = IDEAS[ideaAt];
+  el.classList.remove('in'); void el.offsetWidth; el.classList.add('in');
+}
+function renderHome() {
+  const boards = S.homeBoards || [];
+  $('.home-boards').hidden = !boards.length;
+  const signed = (v) => `${v >= 0 ? '+' : '−'}${money(Math.abs(v), 2)}`;
+  $('#home-list').innerHTML = boards.map((b0) => {
+    const b = { open: 0, unrealized: 0, trades: 0, realized: 0, ...b0 };
+    const state = b.error ? ['error', 'Error'] : b.status === 'on' ? ['running', 'Running'] : ['', b.trades || b.open ? 'Off' : 'Not started'];
+    const pnl = b.open ? `<em class="${b.unrealized >= 0 ? 'up' : 'down'}" title="Open positions">${signed(b.unrealized)}</em>` : b.trades ? `<em class="${b.realized >= 0 ? 'up' : 'down'}" title="${b.trades} closed trade${b.trades > 1 ? 's' : ''}">${signed(b.realized)}</em>` : '';
+    return `<li><a href="/board/${esc(b.id)}" data-act="open-board" data-id="${esc(b.id)}"><b>${esc(b.name)}</b>${pnl}<span class="${state[0]}">${state[1]}</span></a><button class="home-del" type="button" data-act="home-delete" data-id="${esc(b.id)}" aria-label="Delete ${esc(b.name)}" title="Delete"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M6.8 7v3.8M9.2 7v3.8"/></svg></button></li>`;
+  }).join('');
+}
+async function buildFromHome(text) {
+  text = String(text || '').trim();
+  await newBoard();
+  // the request goes to the chat: show it
+  if (S.tab !== 'chat') document.querySelector('.tab[data-tab=chat]')?.click();
+  if (text) send(text);
+}
+function leaveHome() { document.getElementById('app').classList.remove('at-home', 'side-open'); $('#home').hidden = true; clearInterval(ideaTimer); clearTimeout(S.homeTimer); }
+// live updates while the landing page shows: redraw the list only (never navigate)
+async function refreshHomeList() {
+  if (S.board || $('#home').hidden) return;
+  const boards = await api('/api/boards').catch(() => null);
+  if (!boards || S.board || $('#home').hidden) return;
+  S.homeBoards = boards;
+  renderHome();
+}
+
 async function openBoard(id, push = true) {
+  leaveHome();
   const b = await api('/api/boards/' + id);
   S.plays = null;
   setBoard(b, true);
-  if (push && location.pathname !== '/board/' + id) history.pushState({}, '', '/board/' + id);
+  if (location.pathname !== '/board/' + id) { if (push) history.pushState({}, '', '/board/' + id); else history.replaceState({}, '', '/board/' + id); }
   if (S.tab === 'plays') loadPlays();
 }
 async function newBoard() {
@@ -84,7 +157,7 @@ function renderTop() {
 }
 function renderRecents() {
   if (!S.state) return;
-  $('#recents').innerHTML = S.state.boards.map((b) => `<button class="recent ${S.board?.id === b.id ? 'active' : ''}" data-act="open-board" data-id="${b.id}" title="${esc(b.name)}">${b.status === 'on' ? '<span class="live"></span>' : ''}<span class="n">${esc(b.name)}</span></button>`).join('');
+  $('#recents').innerHTML = S.state.boards.map((b) => `<button class="recent ${S.board && S.board.id === b.id ? 'active' : ''}" data-act="open-board" data-id="${b.id}" title="${esc(b.name)}">${b.status === 'on' ? '<span class="live"></span>' : ''}<span class="n">${esc(b.name)}</span></button>`).join('');
 }
 
 // ------------------------------------------------------------------ chat
@@ -178,7 +251,7 @@ function healthOf() {
   if (S.state?.movedToCloud) return ['idle', 'Moved to the cloud · this copy does not trade', `Your boards run at ${S.state.movedToCloud.url} since ${new Date(S.state.movedToCloud.at).toLocaleString('en-GB')}. Delete data/.moved-to-cloud to run them here again.`];
   if (!H.connected) return ['bad', 'Tradeboard is not answering', 'The app has stopped or this page lost its connection. Retrying…'];
   if (H.aliveAt && Date.now() - H.aliveAt > 60000) return ['bad', 'No news from Tradeboard', `Last sign of life ${ago(H.aliveAt)}`];
-  if (!b) return ['ok', 'Running', ''];
+  if (!b) { const on = (S.homeBoards || S.state?.boards || []).filter((x) => x.status === 'on').length; return [on ? 'ok' : 'idle', on ? `Running · ${on} board${on > 1 ? 's' : ''} On` : 'Running · no board On', '']; }
   if (b.status !== 'on') return ['idle', 'Board Off', 'Nothing is checked until you switch it On'];
   const sigs = b.nodes.filter((n) => n.type === 'signal');
   const lastCheck = Math.max(0, ...sigs.map((n) => n.state?.lastCheck || 0));
@@ -227,7 +300,7 @@ function toggleTheme() {
   syncThemeButton();
 }
 systemDark.addEventListener('change', syncThemeButton);
-initPanes(document.getElementById('app'));
+const panes = initPanes(document.getElementById('app'));
 syncThemeButton();
 
 // A block from a picker. Links it when there is only one obvious place for it.
@@ -263,9 +336,11 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-act]');
   if (!t) return;
   const act = t.dataset.act;
+  // links (board rows on the landing page): Cmd/Ctrl/middle click opens a tab as usual, a plain click stays in the app
+  if (t.tagName === 'A') { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); }
   try {
     switch (act) {
-      case 'toggle-side': $('#app').classList.toggle('side-hidden'); window.dispatchEvent(new Event('resize')); break;
+      case 'toggle-side': if ($('#app').classList.contains('at-home')) $('#app').classList.toggle('side-open'); else $('#app').classList.toggle('side-hidden'); window.dispatchEvent(new Event('resize')); break;
       case 'new-board': await newBoard(); break;
       case 'open-board': await openBoard(t.dataset.id); break;
       case 'toggle-theme': toggleTheme(); break;
@@ -302,6 +377,14 @@ document.addEventListener('click', async (e) => {
       case 'zoom-out': view.zoom(1 / 1.2); break;
       case 'zoom-fit': view.fit(); break;
       case 'example': $('#composer-input').value = t.textContent; $('#composer-input').focus(); break;
+      case 'home-play': { const p = PLAYS[Number(t.dataset.i)]; $('#home-input').value = p.text; renderHomeIdea(); $('#home-input').focus(); break; }
+      case 'home-delete': {
+        const b = (S.homeBoards || []).find((x) => x.id === t.dataset.id);
+        if (!b || !(await confirmBox('Delete this board?', `“${b.name}” and its activity are deleted. Open positions stay on the account.`, 'Delete', true))) break;
+        await fetch(`/api/boards/${b.id}?force=1`, { method: 'DELETE' });
+        await refreshState(); await showHome(false);
+        break;
+      }
       case 'edit-node': editNode(nodeOf(t)); break;
       case 'dup-node': setBoard(await api(`/api/boards/${S.board.id}/nodes/${nodeOf(t).id}/duplicate`, { method: 'POST' })); break;
       case 'del-node': {
@@ -371,7 +454,11 @@ $('#composer').addEventListener('submit', (e) => { e.preventDefault(); send($('#
 $('#composer-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(e.target.value); } });
 $('#board-name').addEventListener('change', async (e) => { setBoard(await api('/api/boards/' + S.board.id, { method: 'PATCH', body: { name: e.target.value } })); refreshState(); });
 $('#board-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
-window.addEventListener('popstate', () => { const m = location.pathname.match(/^\/board\/([^/]+)/); if (m) openBoard(m[1], false); });
+window.addEventListener('popstate', () => { const m = location.pathname.match(/^\/board\/([^/]+)/); if (m) openBoard(m[1], false); else showHome(false); });
+$('#home-form').addEventListener('submit', (e) => { e.preventDefault(); buildFromHome($('#home-input').value); $('#home-input').value = ''; });
+$('#home-input').addEventListener('input', () => { $('.home-idea').hidden = !!$('#home-input').value; });
+$('#home-input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#home-form').requestSubmit(); } });
+document.querySelector('.brand').addEventListener('click', (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); showHome(); });
 
 async function toggleRun() {
   const b = S.board;
@@ -416,6 +503,7 @@ function events() {
   es.onopen = () => { H.connected = true; H.aliveAt = Date.now(); renderHealth(); if (lost) { lost = false; onAuditStatus({ connected: true, reconnected: true }); if (S.board) api('/api/boards/' + S.board.id).then(setBoard).catch(() => {}); } };
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
+    if (ev.type === 'board' && !S.board && !$('#home').hidden) { clearTimeout(S.homeTimer); S.homeTimer = setTimeout(refreshHomeList, 500); }
     if (ev.type === 'board' && ev.board.id === S.board?.id) {
       if (S.sending) { S.board.nodes = ev.board.nodes; S.board.positions = ev.board.positions; view.setBoard(S.board); }
       else setBoard({ ...ev.board, chat: ev.board.chat });
