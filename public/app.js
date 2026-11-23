@@ -164,6 +164,23 @@ function editNode(n, isNew = false, type = n?.type) {
   if (type === 'trigger') editTrigger(n, { onSave, isNew });
   if (type === 'action') editAction(n, { accounts: S.state.accounts, board: S.board, onSave, isNew, onRun: () => runAction(n) });
 }
+// Light / dark: the first click switches away from what is shown now (the system's choice included);
+// the choice is kept in localStorage and applied before the page draws (theme.js)
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+function shownTheme() { return document.documentElement.dataset.theme || (systemDark.matches ? 'dark' : 'light'); }
+function syncThemeButton() {
+  const next = shownTheme() === 'dark' ? 'light' : 'dark';
+  for (const b of document.querySelectorAll('[data-act=toggle-theme]')) { b.title = `Switch to ${next} mode`; b.setAttribute('aria-label', `Switch to ${next} mode`); }
+}
+function toggleTheme() {
+  const next = shownTheme() === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('tb.theme', next); } catch {}
+  syncThemeButton();
+}
+systemDark.addEventListener('change', syncThemeButton);
+syncThemeButton();
+
 // A block from a picker. Links it when there is only one obvious place for it.
 async function addFromPicker(type, r) {
   if (r.advanced) { closePicker(); return editNode(null, true, type); }
@@ -202,6 +219,7 @@ document.addEventListener('click', async (e) => {
       case 'toggle-side': $('#app').classList.toggle('side-hidden'); break;
       case 'new-board': await newBoard(); break;
       case 'open-board': await openBoard(t.dataset.id); break;
+      case 'toggle-theme': toggleTheme(); break;
       case 'settings': openSettings(S, async () => { await refreshState(); if (S.board) view.render(); }); break;
       case 'tab':
         S.tab = t.dataset.tab;

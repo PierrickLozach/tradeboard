@@ -25,6 +25,8 @@ npm start            # → http://127.0.0.1:8790
 
 Boards only run while `npm start` is running.
 
+**Light and dark mode:** the sun/moon button at the top right switches them (the gear next to it opens Settings). At first it follows the system setting; your choice is remembered in this browser.
+
 ## Following a trader ("follow his recommendations")
 
 Type it the way you would say it:

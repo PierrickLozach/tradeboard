@@ -471,6 +471,37 @@ try {
   }
   ok('backtest: from the button (7 days, $5,000) with verdict, stats, chart and trades; from the chat (“over the last 2 weeks”) with the result posted back');
 
+  // ---- light / dark mode
+  {
+    const theme = () => page.evaluate(() => ({ set: document.documentElement.dataset.theme || null, bg: getComputedStyle(document.body).backgroundColor, card: getComputedStyle(document.querySelector('.node')).backgroundColor }));
+    const before = await theme();
+    assert.equal(before.set, null, 'follows the system at first');
+    assert.equal(await page.getAttribute('[data-act=toggle-theme]', 'title'), 'Switch to dark mode');
+    await page.click('[data-act=toggle-theme]');
+    const dark = await theme();
+    assert.equal(dark.set, 'dark');
+    assert.notEqual(dark.card, before.card, 'the cards change colour');
+    assert.equal(await page.getAttribute('[data-act=toggle-theme]', 'title'), 'Switch to light mode');
+    assert.ok(!(await page.isVisible('.modal')), 'the theme button does not open Settings');
+    await page.reload();
+    await page.waitForSelector('.node');
+    assert.equal((await theme()).set, 'dark', 'remembered after a reload');
+    await page.click('[data-act=zoom-fit]');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(OUT, '8-dark.png') });
+    await page.click('[data-act=backtest]');
+    await page.click('.bt-past');
+    await page.waitForSelector('.bt-verdict');
+    await page.screenshot({ path: path.join(OUT, '9-dark-backtest.png') });
+    await page.keyboard.press('Escape');
+    await page.click('[data-act=settings]');
+    await page.waitForSelector('.modal .set-tabs');
+    await page.keyboard.press('Escape');
+    await page.click('[data-act=toggle-theme]');
+    assert.equal((await theme()).set, 'light');
+  }
+  ok('the sun/moon button switches light and dark mode (remembered); the gear opens Settings');
+
   // ---- picker screenshots like Blink
   await page.click('[data-act=add][data-type=signal]');
   await page.waitForSelector('.pk-row:has-text("AAPL")');

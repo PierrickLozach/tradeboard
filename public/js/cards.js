@@ -235,11 +235,11 @@ function chartHtml(d, range) {
   const x = (i) => (i / (pts.length - 1)) * (W - 8);
   const y = (v) => pad + (1 - (v - min) / (max - min || 1)) * (H - 2 * pad);
   const path = pts.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join('');
-  const color = chg >= 0 ? '#138a36' : '#d1242f';
+  const tone = chg >= 0 ? 'up' : 'down';
   const fmtD = (t) => new Date(t).toLocaleString('en-GB', range === '1D' ? { hour: '2-digit', minute: '2-digit' } : { day: 'numeric', month: 'short' });
   const mid = pts[Math.floor(pts.length / 2)][0];
   return `<div class="row"><span class="px">${money(last)}</span><span class="chg ${chg >= 0 ? 'up' : 'down'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span><div class="ranges">${rangeBtns(range)}</div></div>
-    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Price over ${range}"><line x1="0" x2="${W}" y1="${y(first).toFixed(1)}" y2="${y(first).toFixed(1)}" stroke="#ccc" stroke-dasharray="2 3" stroke-width="1" vector-effect="non-scaling-stroke"/><path d="${path}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/><circle cx="${x(pts.length - 1).toFixed(1)}" cy="${y(pts.at(-1)[1]).toFixed(1)}" r="3" fill="${color}"/></svg>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Price over ${range}"><line x1="0" x2="${W}" y1="${y(first).toFixed(1)}" y2="${y(first).toFixed(1)}" class="chart-grid" stroke-dasharray="2 3" stroke-width="1" vector-effect="non-scaling-stroke"/><path d="${path}" fill="none" class="${tone}-stroke" stroke-width="1.4" vector-effect="non-scaling-stroke"/><circle cx="${x(pts.length - 1).toFixed(1)}" cy="${y(pts.at(-1)[1]).toFixed(1)}" r="3" class="${tone}-fill"/></svg>
     <div class="axis"><span>${fmtD(pts[0][0])}</span><span>${fmtD(mid)}</span><span>${fmtD(pts.at(-1)[0])}</span></div>`;
 }
 

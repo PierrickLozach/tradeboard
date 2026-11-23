@@ -127,11 +127,11 @@ function equityChart(r) {
   const line = (pts) => pts.map(([t, v], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)},${y(v).toFixed(1)}`).join('');
   const start = r.params.startBalance;
   const d = (t) => new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-  return `<div class="bt-chart"><div class="bt-legend"><span class="k eq"></span> This board <span class="k bm"></span> ${esc(r.summary.benchmark?.asset || '')} buy &amp; hold <span class="muted">· ${money(min, 0)} to ${money(max, 0)}</span></div>
+  return `<div class="bt-chart"><div class="bt-legend"><span class="k eq ${eq.at(-1)[1] >= start ? 'up' : 'down'}"></span> This board <span class="k bm"></span> ${esc(r.summary.benchmark?.asset || '')} buy &amp; hold <span class="muted">· ${money(min, 0)} to ${money(max, 0)}</span></div>
     <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Equity over the period">
-      <line x1="0" x2="${W}" y1="${y(start).toFixed(1)}" y2="${y(start).toFixed(1)}" stroke="#ccc" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
-      ${bm.length ? `<path d="${line(bm)}" fill="none" stroke="#b5b5b5" stroke-width="1.3" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>` : ''}
-      <path d="${line(eq)}" fill="none" stroke="${eq.at(-1)[1] >= start ? '#138a36' : '#d1242f'}" stroke-width="1.8" vector-effect="non-scaling-stroke"/>
-      ${r.trades.map((t) => `<circle cx="${x(Math.min(t1, Math.max(t0, t.openedAt))).toFixed(1)}" cy="${H - 4}" r="3" fill="${t.pnl >= 0 ? '#138a36' : '#d1242f'}"><title>${esc((t.side === 'long' ? 'Long ' : 'Short ') + t.asset)} ${t.pnl >= 0 ? '+' : '−'}$${Math.abs(t.pnl).toFixed(2)}</title></circle>`).join('')}
+      <line x1="0" x2="${W}" y1="${y(start).toFixed(1)}" y2="${y(start).toFixed(1)}" class="chart-grid" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>
+      ${bm.length ? `<path d="${line(bm)}" fill="none" class="chart-bench" stroke-width="1.3" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>` : ''}
+      <path d="${line(eq)}" fill="none" class="${eq.at(-1)[1] >= start ? 'up-stroke' : 'down-stroke'}" stroke-width="1.8" vector-effect="non-scaling-stroke"/>
+      ${r.trades.map((t) => `<circle cx="${x(Math.min(t1, Math.max(t0, t.openedAt))).toFixed(1)}" cy="${H - 4}" r="3" class="${t.pnl >= 0 ? 'up-fill' : 'down-fill'}"><title>${esc((t.side === 'long' ? 'Long ' : 'Short ') + t.asset)} ${t.pnl >= 0 ? '+' : '−'}$${Math.abs(t.pnl).toFixed(2)}</title></circle>`).join('')}
     </svg><div class="axis"><span>${d(t0)}</span><span>${d((t0 + t1) / 2)}</span><span>${d(t1)}</span></div></div>`;
 }
