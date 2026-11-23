@@ -5,6 +5,7 @@ import { editSignal, editTrigger, editAction } from './js/editors.js';
 import { openSettings } from './js/settings.js';
 import { signalPicker, triggerPicker, actionPicker, closePicker } from './js/pickers.js';
 import { openBacktest, onBacktestEvent } from './js/backtest.js';
+import { openAudit, onAuditEvent } from './js/audit.js';
 
 const S = { meta: null, state: null, board: null, tab: 'chat', sending: false, plays: null, ranges: {} };
 const ctx = { get accounts() { return S.state?.accounts || []; }, get maxLeverage() { return S.state?.settings?.maxLeverage || 20; }, ranges: S.ranges };
@@ -137,7 +138,7 @@ function renderPlays() {
       <div>${x.status === 'open' ? `<button class="btn small" data-act="close-pos" data-id="${x.id}">Close</button>` : `<span class="muted">${ago(x.closedAt)}</span>`}</div></div>`;
   };
   const pend = p.pending || [];
-  el.innerHTML = `
+  el.innerHTML = `<div class="plays-audit"><button class="linklike" data-act="audit">Full audit trail: every check, AI read and order →</button></div>
     ${pend.length ? `<div class="section-title">Waiting for his entry</div>${pend.map((w) => `<div class="pos"><div><b>${esc(callLine(w.call))}</b></div><div><button class="btn small" data-act="cancel-pending" data-id="${w.id}">Cancel</button></div><div class="muted">until ${when(w.expiresAt)}${w.evidence?.url ? ` · <a href="${esc(w.evidence.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}</div></div>`).join('')}` : ''}
     ${open.length ? `<div class="section-title">Open positions</div>${open.map(posHtml).join('')}` : ''}
     ${closed.length ? `<div class="section-title">Closed · ${pnl >= 0 ? '+' : '−'}${money(Math.abs(pnl), 2)}</div>${closed.slice(0, 20).map(posHtml).join('')}` : ''}
@@ -246,6 +247,9 @@ document.addEventListener('click', async (e) => {
         openBacktest(S.board, S);
         break;
       case 'open-backtest': openBacktest(S.board, S, t.dataset.id); break;
+      case 'audit': openAudit({ board: S.board, boards: await api('/api/boards/full').catch(() => []) }); break;
+      case 'audit-all': openAudit({ boards: await api('/api/boards/full').catch(() => S.board ? [S.board] : []) }); break;
+      case 'audit-node': openAudit({ board: S.board, nodeId: nodeOf(t).id }); break;
       case 'zoom-in': view.zoom(1.2); break;
       case 'zoom-out': view.zoom(1 / 1.2); break;
       case 'zoom-fit': view.fit(); break;
@@ -365,6 +369,7 @@ function events() {
       else setBoard({ ...ev.board, chat: ev.board.chat });
     }
     if (ev.type === 'backtest') onBacktestEvent(ev.job);
+    if (ev.type === 'audit') onAuditEvent(ev.ev);
     if (ev.type === 'play' && ev.play.boardId === S.board?.id) {
       if (S.plays) { S.plays.plays.unshift(ev.play); if (S.tab === 'plays') { renderPlays(); if (['order', 'close'].includes(ev.play.type)) loadPlays(); } }
       if (['order', 'close', 'blocked', 'error', 'call'].includes(ev.play.type)) toast(`${ev.play.title}: ${ev.play.text}`, ev.play.type === 'error' || ev.play.type === 'blocked');

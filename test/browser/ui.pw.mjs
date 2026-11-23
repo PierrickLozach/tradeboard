@@ -340,6 +340,40 @@ try {
   await page.waitForSelector('.play.close:has-text("He closed")');
   ok('a post with a call opens the paper trade with his stop and targets; his "closing" post closes it; Plays shows the post');
 
+  // ---- audit trail: decisions, then every AI read, live while open, per block
+  {
+    tb.audit.flush();
+    await page.click('.plays-audit [data-act=audit]');
+    await page.waitForSelector('.audit-modal .au-row');
+    const kinds = await page.$$eval('.audit-modal .au-row .au-main b', (xs) => xs.map((x) => x.textContent));
+    assert.ok(kinds.some((t) => /^Order: /.test(t)), 'the order: ' + kinds.join(' | '));
+    assert.ok(kinds.some((t) => /^Trade call: /.test(t)));
+    assert.ok(kinds.some((t) => /fires$/.test(t)), 'the trigger that fired');
+    assert.ok(kinds.some((t) => /Board switched On/.test(t)), 'your own change');
+    await page.click('.au-show [data-level=info]');
+    await page.waitForSelector('.au-row .au-k.k-ai');
+    await page.click('.au-row:has(.au-k.k-ai):has-text("Long BTC")');
+    await page.waitForSelector('.au-detail:has-text("The AI\'s raw answer")');
+    assert.ok(await page.isVisible('.au-detail blockquote:has-text("Going long BTC here")'), 'the post the AI read');
+    await page.click('.au-row:has(.au-k.k-broker)');
+    await page.waitForSelector('.au-detail:has-text("Sent")');
+    assert.ok(await page.isVisible('.au-detail:has-text("paper")'));
+    // something happens while the window is open: it appears at the top, live
+    await api(`/api/boards/${fb.id}`, { method: 'PATCH', body: { name: 'Follow via webhook (renamed)' } });
+    await page.waitForSelector('.au-row:first-child:has-text("Board renamed")', { timeout: 5000 });
+    await page.screenshot({ path: path.join(OUT, '10-audit.png') });
+    // one block only
+    await page.selectOption('.au-node', 'f');
+    await page.waitForFunction(() => [...document.querySelectorAll('.au-row .au-n')].every((x) => /Follow/.test(x.textContent)));
+    assert.ok(await page.isVisible('[data-export=csv]'));
+    await page.keyboard.press('Escape');
+    await page.click('.node.action [data-act=audit-node]');
+    await page.waitForSelector('.audit-modal .au-row');
+    assert.equal(await page.inputValue('.au-node'), 'f', 'opened from the card: that block only');
+    await page.keyboard.press('Escape');
+  }
+  ok('audit trail: orders, calls, triggers and your changes; every AI read with the post and raw answer; broker calls; new events appear live; one block at a time');
+
   // ---- every picker tab on a fresh board
   await page.goto(base);
   await page.click('[data-act=new-board]');
@@ -460,6 +494,10 @@ try {
     assert.ok(await page.isVisible('.bt-chart svg path'));
     await page.screenshot({ path: path.join(OUT, '7-backtest.png') });
     await page.waitForSelector('.bt-past');
+    await page.click('[data-bt-audit]');
+    await page.waitForSelector('.audit-modal .au-row:has-text("Order: ")');
+    assert.ok(await page.isVisible('.au-stats:has-text("in simulated time")'));
+    await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
     await page.fill('#composer-input', 'Backtest this over the last 2 weeks');
     await page.keyboard.press('Enter');

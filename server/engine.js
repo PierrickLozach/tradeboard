@@ -9,6 +9,7 @@ import { resolveAsset } from './market/index.js';
 import { complete, parseJson } from './ai/index.js';
 import { uid } from './store.js';
 import { normalizeSchedule } from './board.js';
+import { trace, traced, withTrace, traceContext, usageOf, redactUrl } from './audit.js';
 
 export const PAPER_ACCOUNT = { id: 'paper', name: 'Paper trading', platform: 'paper', config: { startBalance: 10000 } };
 const HOLD_MS = 60 * 60 * 1000; // a matching post counts as "true" for an hour when combined with other signals
@@ -16,7 +17,7 @@ const HOLD_MS = 60 * 60 * 1000; // a matching post counts as "true" for an hour 
 export class Engine {
   constructor({ store, box, market, catalog = null, emit = () => {}, fetchImpl = fetch, now = () => Date.now() }) {
     this.store = store; this.box = box; this.market = market; this.catalog = catalog; this.emit = emit; this.fetch = fetchImpl; this.now = now;
-    this.brokers = new Map(); this.verdicts = new Map(); this.busy = new Set(); this.timer = null; this.lastSync = 0;
+    this.brokers = new Map(); this.verdicts = new Map(); this.aiMeta = new Map(); this.busy = new Set(); this.timer = null; this.lastSync = 0;
   }
   get db() { return this.store.data; }
   get settings() { return this.db.settings; }
@@ -33,7 +34,7 @@ export class Engine {
 
   async tick() {
     for (const b of this.db.boards.filter((x) => x.status === 'on')) await this.runBoard(b).catch((e) => this.log(b, 'error', 'Board error', e.message));
-    await this.monitor();
+    await withTrace({ boardId: undefined, nodeId: undefined }, () => this.monitor());
     this.store.save();
   }
 
@@ -54,7 +55,7 @@ export class Engine {
     const key = a.id + ':' + (a.updatedAt || 0);
     if (!this.brokers.has(key)) {
       const full = { ...a, secrets: this.box.open(a.secrets) || {} };
-      this.brokers.set(key, makeBroker(full, { db: this.db, market: this.market, catalog: this.catalog, save: () => this.store.save(), fetchImpl: this.fetch }));
+      this.brokers.set(key, tracedBroker(makeBroker(full, { db: this.db, market: this.market, catalog: this.catalog, save: () => this.store.save(), fetchImpl: this.fetch }), a));
     }
     return this.brokers.get(key);
   }
@@ -62,12 +63,19 @@ export class Engine {
 
   async judge(statement, item) {
     const key = crypto.createHash('sha1').update(statement + '\u0000' + item.id + item.text).digest('hex');
-    if (this.verdicts.has(key)) return this.verdicts.get(key);
+    if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `AI: ${v.match ? 'the post says it' : 'the post does not say it'}${bt ? '' : ' (already read)'}`, text: v.reason, data: { purpose: 'statement', statement, post: aiPost(item), cached: true, verdict: v, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading posts needs an AI provider (Settings → AI providers)');
-    const r = await complete(p, { system: JUDGE_SYSTEM, messages: [{ role: 'user', content: judgePrompt(statement, item) }], json: true, maxTokens: 200 }, this.fetch);
+    const prompt = judgePrompt(statement, item);
+    const t0 = Date.now();
+    let r;
+    try { r = await complete(p, { system: JUDGE_SYSTEM, messages: [{ role: 'user', content: prompt }], json: true, maxTokens: 200 }, this.fetch); }
+    catch (e) { trace({ type: 'ai', level: 'error', title: 'AI read failed', text: e.message, ms: Date.now() - t0, data: { purpose: 'statement', provider: p.type, model: p.model, statement, post: aiPost(item), error: e.message } }); throw e; }
     const j = parseJson(r.text);
     const v = { match: j.match === true || j.match === 'true', reason: String(j.reason || '').slice(0, 300) };
+    this.aiMeta.set(key, { provider: p.type, model: p.model, usage: usageOf(r.usage), readMs: Date.now() - t0, answer: r.text });
+    if (this.aiMeta.size > 2000) this.aiMeta.delete(this.aiMeta.keys().next().value);
+    trace({ type: 'ai', level: 'info', title: `AI: ${v.match ? 'the post says it' : 'the post does not say it'}`, text: v.reason, ms: Date.now() - t0, data: { purpose: 'statement', provider: p.type, model: p.model, usage: usageOf(r.usage), statement, post: aiPost(item), prompt, answer: r.text, verdict: v } });
     this.verdicts.set(key, v);
     if (this.verdicts.size > 2000) this.verdicts.delete(this.verdicts.keys().next().value);
     return v;
@@ -75,15 +83,25 @@ export class Engine {
   // An AI reads one post and returns the trade calls in it (cached per post)
   async extract(item, cfg = {}) {
     const key = crypto.createHash('sha1').update('calls\u0000' + JSON.stringify([cfg.assets || [], cfg.sides || [], cfg.minConfidence]) + item.id + item.text).digest('hex');
-    if (this.verdicts.has(key)) return this.verdicts.get(key);
+    if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `${v.calls.length ? `AI found ${v.calls.length} trade call${v.calls.length > 1 ? 's' : ''}` : 'AI: no trade call'}${bt ? '' : ' (already read)'}`, text: v.calls.length ? v.calls.map(describeCall).join(' + ') : v.reason, data: { purpose: 'calls', post: aiPost(item), cached: true, kept: v.calls, reason: v.reason, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading trade calls needs an AI provider (Settings → AI providers)');
-    let j;
+    let j, r;
+    const prompt = callsPrompt(item, cfg);
+    const t0 = Date.now();
     for (let attempt = 0; ; attempt++) {
-      const r = await complete(p, { system: CALLS_SYSTEM, messages: [{ role: 'user', content: callsPrompt(item, cfg) }], json: true, maxTokens: 700 }, this.fetch);
-      try { j = parseJson(r.text); break; } catch (e) { if (attempt) throw new Error('The AI did not return trade calls in the expected format'); }
+      try { r = await complete(p, { system: CALLS_SYSTEM, messages: [{ role: 'user', content: prompt }], json: true, maxTokens: 700 }, this.fetch); }
+      catch (e) { trace({ type: 'ai', level: 'error', title: 'AI read failed', text: e.message, ms: Date.now() - t0, data: { purpose: 'calls', provider: p.type, model: p.model, post: aiPost(item), error: e.message } }); throw e; }
+      try { j = parseJson(r.text); break; } catch (e) {
+        trace({ type: 'ai', level: 'warn', title: 'AI answer not in the expected format', text: attempt ? 'giving up' : 'asking again', data: { purpose: 'calls', provider: p.type, model: p.model, answer: r.text } });
+        if (attempt) throw new Error('The AI did not return trade calls in the expected format');
+      }
     }
     const v = { calls: cleanCalls(j, cfg), reason: String(j.reason || '').slice(0, 300) };
+    const raw = Array.isArray(j?.calls) ? j.calls.length : 0;
+    this.aiMeta.set(key, { provider: p.type, model: p.model, usage: usageOf(r.usage), readMs: Date.now() - t0, answer: r.text, droppedByFilters: Math.max(0, raw - v.calls.length) });
+    if (this.aiMeta.size > 2000) this.aiMeta.delete(this.aiMeta.keys().next().value);
+    trace({ type: 'ai', level: 'info', title: v.calls.length ? `AI found ${v.calls.length} trade call${v.calls.length > 1 ? 's' : ''}` : 'AI: no trade call', text: v.calls.length ? v.calls.map(describeCall).join(' + ') : v.reason, ms: Date.now() - t0, data: { purpose: 'calls', provider: p.type, model: p.model, usage: usageOf(r.usage), post: aiPost(item), filters: { assets: cfg.assets, sides: cfg.sides, minConfidence: cfg.minConfidence ?? 0.7 }, prompt, answer: r.text, kept: v.calls, droppedByFilters: Math.max(0, raw - v.calls.length), reason: v.reason } });
     this.verdicts.set(key, v);
     if (this.verdicts.size > 2000) this.verdicts.delete(this.verdicts.keys().next().value);
     return v;
@@ -94,14 +112,19 @@ export class Engine {
   }
   signalCtx() {
     const ig = this.box.open(this.settings.secrets?.instagram) || {};
-    return { market: this.market, catalog: this.catalog, fetch: this.fetch, judge: (s, i) => this.judge(s, i), extract: (i, c) => this.extract(i, c), x: this.xSource(), instagram: { sessionId: ig.sessionId, rssTemplate: this.settings.instagramRssTemplate }, now: this.now() };
+    return { market: this.market, catalog: this.catalog, fetch: tracedFetch(this.fetch), judge: (s, i) => this.judge(s, i), extract: (i, c) => this.extract(i, c), x: this.xSource(), instagram: { sessionId: ig.sessionId, rssTemplate: this.settings.instagramRssTemplate }, now: this.now() };
   }
 
   // ----------------------------------------------------------- one board
-  async runBoard(board, { test = false } = {}) {
+  async runBoard(board, opts = {}) {
+    const run = 'r' + this.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    return withTrace({ boardId: board.id, run, nodeId: undefined, source: opts.test ? 'test' : traceContext().source }, () => this.#runBoard(board, opts, run));
+  }
+  async #runBoard(board, { test = false } = {}, run) {
     if (this.busy.has(board.id) && !test) return null;
     this.busy.add(board.id);
     const now = this.now();
+    const t0 = Date.now();
     const report = { at: now, signals: [], triggers: [], actions: [] };
     try {
       const nodes = test ? structuredClone(board.nodes) : board.nodes;
@@ -109,8 +132,13 @@ export class Engine {
       const results = new Map();
       for (const s of nodes.filter((n) => n.type === 'signal')) {
         let r;
-        try { r = await evaluateSignal(s, ctx, { test }); s.state.error = null; }
-        catch (e) { r = { value: false, event: false, error: e.message, detail: e.message }; s.state.error = e.message; }
+        const was = s.state?.value;
+        const c0 = Date.now();
+        await withTrace({ nodeId: s.id }, async () => {
+          try { r = await evaluateSignal(s, ctx, { test }); s.state.error = null; }
+          catch (e) { r = { value: false, event: false, error: e.message, detail: e.message }; s.state.error = e.message; }
+          if (!r.skipped) traceCheck(s, r, was, Date.now() - c0);
+        });
         if (!r.skipped) { s.state.detail = r.detail; s.state.value = r.value; s.state.lastCheck = now; }
         const ev = SIGNAL_KINDS[s.config.kind]?.event;
         const isCalls = s.config.mode === 'calls';
@@ -126,6 +154,9 @@ export class Engine {
       for (const t of nodes.filter((n) => n.type === 'trigger')) {
         const inputs = board.edges.filter((e) => e.to === t.id).map((e) => results.get(e.from)).filter(Boolean);
         const fire = this.evalTrigger(t, inputs, now, test);
+        const why = test ? t.state?.whyTest : t.state.why;
+        const ins = board.edges.filter((e) => e.to === t.id).map((e) => { const n = board.nodes.find((x) => x.id === e.from); const r = results.get(e.from); return { block: n?.title, value: !!r?.value, new: !!r?.event, calls: r?.calls?.length || 0 }; });
+        trace({ type: 'trigger', nodeId: t.id, level: fire ? 'event' : 'debug', title: fire ? `${t.title}: fires` : `${t.title}: does not fire`, text: why, data: { when: t.config.when, mode: t.config.mode, logic: t.config.logic, inputs: ins, status: t.state.status, fires: t.state.fires || 0 } });
         report.triggers.push({ id: t.id, title: t.title, fire, status: t.state.status });
         if (!fire) continue;
         const evidence = inputs.find((r) => r.evidence)?.evidence;
@@ -138,11 +169,14 @@ export class Engine {
           if (!a) continue;
           if (a.config.kind === 'follow') {
             if (!calls.length) { a.state.result = 'Fired without a trade call: nothing to follow'; this.log(board, 'blocked', a.title, 'This action follows trade calls; connect it to a “trade calls” signal'); continue; }
-            for (const call of calls) report.actions.push(await this.runAction(board, a, { trigger: t, evidence: { text: call.post?.text, url: call.post?.url, at: call.post?.at }, call }));
-          } else report.actions.push(await this.runAction(board, a, { trigger: t, evidence }));
+            for (const call of calls) report.actions.push(await withTrace({ nodeId: a.id }, () => this.runAction(board, a, { trigger: t, evidence: { text: call.post?.text, url: call.post?.url, at: call.post?.at }, call })));
+          } else report.actions.push(await withTrace({ nodeId: a.id }, () => this.runAction(board, a, { trigger: t, evidence })));
         }
       }
       if (!test) { board.lastRun = now; this.emit({ type: 'board', board }); }
+      const fired = report.triggers.filter((x) => x.fire).length;
+      const checked = report.signals.length;
+      trace({ type: 'run', level: fired || report.actions.length ? 'info' : 'debug', title: test ? 'Test run' : `Run: ${fired ? `${fired} trigger${fired > 1 ? 's' : ''} fired` : 'nothing to do'}`, text: `${checked} signal${checked === 1 ? '' : 's'} checked${report.signals.filter((x) => x.error).length ? `, ${report.signals.filter((x) => x.error).length} with an error` : ''}, ${report.actions.length} action${report.actions.length === 1 ? '' : 's'} run`, ms: Date.now() - t0, data: { signals: report.signals.map((x) => ({ block: x.title, value: !!x.value, detail: x.detail, error: x.error })), triggers: report.triggers.map((x) => ({ block: x.title, fired: x.fire, status: x.status })), actions: report.actions.map((x) => ({ id: x?.id, ok: x?.ok, error: x?.error, skipped: x?.skipped })) } });
       return report;
     } finally { this.busy.delete(board.id); }
   }
@@ -151,21 +185,30 @@ export class Engine {
     const c = t.config;
     const st = test ? structuredClone(t.state || {}) : (t.state ||= {});
     if (!test) t.state = st;
-    if (st.status === 'done') return false;
-    if (c.from && now < Date.parse(c.from)) { st.status = 'scheduled'; return false; }
-    if (c.until && now > Date.parse(c.until)) { st.status = 'expired'; return false; }
+    const why = (w) => { st.why = w; if (test) (t.state ||= {}).whyTest = w; };
+    if (st.status === 'done') { why('Already acted (it acts once); reset it to arm it again'); return false; }
+    if (c.from && now < Date.parse(c.from)) { st.status = 'scheduled'; why(`Waits until ${new Date(c.from).toLocaleString('en-GB')}`); return false; }
+    if (c.until && now > Date.parse(c.until)) { st.status = 'expired'; why(`Its window ended at ${new Date(c.until).toLocaleString('en-GB')}`); return false; }
     const cond = !inputs.length ? true : c.logic === 'any' ? inputs.some((r) => r.value) : inputs.every((r) => r.value);
     const anyEvent = inputs.some((r) => r.event);
     let fire = false;
+    const notTrue = () => `${inputs.filter((r) => !r.value).length} of ${inputs.length} signal${inputs.length > 1 ? 's' : ''} not true${c.logic === 'any' ? ' (needs any)' : ''}`;
     if (c.mode === 'schedule') {
       // starts with the next slot after the board was switched on
       if (!st.armedAt) st.armedAt = now;
       const due = scheduleDue(c.schedule, Math.max(st.lastSlot || 0, st.armedAt), now);
-      if (due) { st.lastSlot = now; fire = cond; }
-    } else if (!inputs.length) fire = true; // no signal: acts once, as soon as its time window allows
-    else if (c.mode === 'once') fire = cond;
-    else if (inputs.some((r) => r.calls?.length)) fire = cond; // each new trade call is its own instruction: no cooldown
-    else fire = cond && (anyEvent || !st.lastCond) && (!st.lastFired || now - st.lastFired >= (c.cooldownMinutes ?? 60) * 60000);
+      if (due) { st.lastSlot = now; fire = cond; why(cond ? 'Its scheduled time came' : `Its scheduled time came, but ${notTrue()}: skipped this time`); }
+      else { const nx = nextSlot(c.schedule, now); why(`Next scheduled time: ${nx ? new Date(nx).toLocaleString('en-GB') : 'none'}`); }
+    } else if (!inputs.length) { fire = true; why('No signal connected: acts as soon as its time allows'); }
+    else if (c.mode === 'once') { fire = cond; why(cond ? 'Its signals are true' : notTrue()); }
+    else if (inputs.some((r) => r.calls?.length)) { fire = cond; why(cond ? 'A new trade call arrived' : notTrue()); } // each new trade call is its own instruction: no cooldown
+    else {
+      const cool = (c.cooldownMinutes ?? 60) * 60000;
+      const fresh = anyEvent || !st.lastCond;
+      const rested = !st.lastFired || now - st.lastFired >= cool;
+      fire = cond && fresh && rested;
+      why(!cond ? notTrue() : !fresh ? 'Still true since it last acted: waits for its signals to become true again' : !rested ? `Cooling down: acts again after ${new Date(st.lastFired + cool).toLocaleString('en-GB')}` : 'Its signals became true');
+    }
     st.lastCond = cond;
     if (fire) {
       st.fires = (st.fires || 0) + 1; st.lastFired = now;
@@ -184,7 +227,7 @@ export class Engine {
       if (c.kind === 'notify') {
         if (!/^https?:\/\//.test(c.url || '')) throw new Error('Notification URL missing');
         const text = `${board.name}: ${c.message || a.title}${evidence?.text ? `\n“${evidence.text.slice(0, 200)}”` : ''}`;
-        const r = await this.fetch(c.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, content: text, board: board.name, action: a.title, trigger: trigger?.title, evidence }), signal: AbortSignal.timeout(15000) });
+        const r = await tracedFetch(this.fetch)(c.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, content: text, board: board.name, action: a.title, trigger: trigger?.title, evidence }), signal: AbortSignal.timeout(15000) });
         if (!r.ok) throw new Error('Notification URL answered ' + r.status);
         st.result = 'Sent'; this.log(board, 'notify', a.title, 'Notification sent', { nodeId: a.id });
         return { id: a.id, ok: true };
@@ -380,8 +423,11 @@ export class Engine {
       try { price = (await this.market.price(w.asset)).price; } catch { continue; }
       if (!entryReady(w.call, w.side, price, a.config.maxChasePct)) continue;
       w.status = 'done';
-      try { await this.executeCall(board, a, w.call, w.side, w.asset, w.evidence, price, a.config.accountId || board.accountId || 'paper', { call: describeCall(w.call), post: w.evidence }); }
-      catch (e) { a.state.result = e.message; this.log(board, e instanceof Blocked ? 'blocked' : e instanceof Skipped ? 'skipped' : 'error', a.title, e.message, { nodeId: a.id }); }
+      await withTrace({ boardId: board.id, nodeId: a.id }, async () => {
+        trace({ type: 'decision', level: 'info', title: `Entry reached: ${a.title}`, text: `${describeCall(w.call)} · price now ${fmtPx(price)}`, data: { waitId: w.id, call: w.call, price } });
+        try { await this.executeCall(board, a, w.call, w.side, w.asset, w.evidence, price, a.config.accountId || board.accountId || 'paper', { call: describeCall(w.call), post: w.evidence }); }
+        catch (e) { a.state.result = e.message; this.log(board, e instanceof Blocked ? 'blocked' : e instanceof Skipped ? 'skipped' : 'error', a.title, e.message, { nodeId: a.id }); }
+      });
       this.emit({ type: 'board', board });
     }
     if ((this.db.pending || []).length > 500) this.db.pending = this.db.pending.filter((w) => w.status === 'waiting' || this.now() - w.createdAt < 7 * 864e5);
@@ -474,9 +520,15 @@ export class Engine {
     await this.checkPending();
     const open = this.db.positions.filter((p) => p.status === 'open');
     for (const p of open) {
-      if (p.kind === 'option') { await this.monitorOption(p).catch(() => {}); continue; }
+      await withTrace({ boardId: p.boardId, nodeId: p.actionId, run: undefined }, () => this.#watch(p));
+    }
+    await this.#syncNative();
+  }
+  async #watch(p) {
+    {
+      if (p.kind === 'option') { await this.monitorOption(p).catch(() => {}); return this.#mark(p); }
       let price;
-      try { price = (await this.market.price(p.asset)).price; } catch { continue; }
+      try { price = (await this.market.price(p.asset)).price; } catch { return; }
       p.mark = price;
       const dir = p.side === 'long' ? 1 : -1;
       // a backtest gives the whole candle: stops and targets are checked on its high and low,
@@ -493,11 +545,11 @@ export class Engine {
       p.unrealized = dir * (price - p.entry) * p.qty;
       if (p.platform === 'paper' && p.leverage > 1) {
         const liq = p.entry - (dir * p.margin) / p.initialQty;
-        if (dir * (worst - liq) <= 0) { await this.closePosition(p, 'Liquidated', 1, stopFill(liq)); continue; }
+        if (dir * (worst - liq) <= 0) { await this.closePosition(p, 'Liquidated', 1, stopFill(liq)); return; }
       }
       const watchSl = p.native !== true && p.native !== 'sl';
-      if (watchSl && p.stopLossPrice && dir * (worst - p.stopLossPrice) <= 0) { await this.closePosition(p, 'Stop loss', 1, stopFill(p.stopLossPrice)); continue; }
-      if (p.native !== true && p.takeProfitPrice && dir * (top - p.takeProfitPrice) >= 0) { await this.closePosition(p, 'Take profit', 1, tpFill(p.takeProfitPrice)); continue; }
+      if (watchSl && p.stopLossPrice && dir * (worst - p.stopLossPrice) <= 0) { await this.closePosition(p, 'Stop loss', 1, stopFill(p.stopLossPrice)); return; }
+      if (p.native !== true && p.takeProfitPrice && dir * (top - p.takeProfitPrice) >= 0) { await this.closePosition(p, 'Take profit', 1, tpFill(p.takeProfitPrice)); return; }
       for (const s of p.tpSteps || []) {
         if (s.done || dir * (top - s.price) < 0) continue;
         s.done = true;
@@ -510,6 +562,9 @@ export class Engine {
         if (p.trailingStopPct) { const trail = p.best * (1 - (dir * p.trailingStopPct) / 100); if (!p.stopLossPrice || dir * (trail - p.stopLossPrice) > 0) p.stopLossPrice = trail; }
       }
     }
+    this.#mark(p);
+  }
+  async #syncNative() {
     // positions closed on the exchange itself (native stops) are synced every 5 minutes
     if (this.now() - this.lastSync > 300000) {
       this.lastSync = this.now();
@@ -522,6 +577,18 @@ export class Engine {
         } catch {}
       }
     }
+  }
+
+  // the price of an open position at most once a minute, for the audit trail
+  #mark(p) {
+    if (p.status !== 'open') return;
+    this.marks ||= new Map();
+    const last = this.marks.get(p.id) || 0;
+    if (this.now() - last < 60000) return;
+    this.marks.set(p.id, this.now());
+    const dir = p.side === 'long' ? 1 : -1;
+    const px = p.mark;
+    trace({ type: 'position', level: 'debug', title: `${p.kind === 'option' ? optionLabel(p) : `${p.side === 'long' ? 'Long' : 'Short'} ${p.asset.symbol}`}: ${px == null ? 'no price' : fmtPx(px)}`, text: `${p.unrealized == null ? '' : `${p.unrealized >= 0 ? '+' : '−'}$${Math.abs(p.unrealized).toFixed(2)} unrealized`}${p.stopLossPrice && px ? ` · stop ${fmtPx(p.stopLossPrice)} (${((dir * (px - p.stopLossPrice) / px) * 100).toFixed(2)}% away)` : ''}${p.takeProfitPrice && px ? ` · target ${fmtPx(p.takeProfitPrice)}` : ''}`, data: { positionId: p.id, asset: p.asset.symbol, side: p.side, qty: p.qty, entry: p.entry, mark: px, unrealized: p.unrealized, stop: p.stopLossPrice, target: p.takeProfitPrice, steps: p.tpSteps?.filter((x) => !x.done).map((x) => x.price), leverage: p.leverage, platform: p.platform } });
   }
 
   async closePosition(p, reason, fraction = 1, settlePrice) {
@@ -561,6 +628,7 @@ export class Engine {
   log(board, type, title, text, data = {}) {
     const play = { id: uid('l_'), boardId: board.id, at: this.now(), type, title, text, ...data };
     this.db.plays.push(play);
+    if (!['trigger', 'signal'].includes(type)) trace({ type: 'decision', boardId: board.id, nodeId: data.nodeId, level: PLAY_LEVEL[type] || 'event', title: `${PLAY_WORD[type] || type}: ${title}`, text, data: { play: type, positionId: data.positionId, call: data.call, fill: data.fill, live: data.live, pnl: data.pnl, post: data.evidence ? { text: data.evidence.text, url: data.evidence.url, at: data.evidence.at } : undefined } });
     this.store.save();
     this.emit({ type: 'play', play });
     return play;
@@ -617,4 +685,80 @@ export function nextSlot(raw, now) {
     if (ls > now) return ls;
   }
   return null;
+}
+
+// ------------------------------------------------------------------ audit helpers
+const PLAY_LEVEL = { error: 'error', blocked: 'warn', skipped: 'info', waiting: 'info', board: 'info', notify: 'event' };
+const PLAY_WORD = { call: 'Trade call', signal: 'Signal', trigger: 'Trigger', order: 'Order', close: 'Closed', update: 'Updated', waiting: 'Waiting', skipped: 'Not followed', blocked: 'Blocked', error: 'Error', notify: 'Notification', board: 'Board' };
+const aiPost = (item) => ({ id: item.id, author: item.author, at: item.at, url: item.url, text: String(item.text || '').slice(0, 2000), context: item.context ? String(item.context).slice(0, 600) : undefined });
+
+function traceCheck(s, r, was, ms) {
+  const c = s.config;
+  const checked = r.checked || [];
+  const matched = r.event && r.value;
+  const level = r.error ? 'error' : matched ? 'event' : checked.length || (was !== undefined && was !== r.value) ? 'info' : 'debug';
+  const fetched = s.state?.lastFetched;
+  const head = r.error ? 'could not be checked' : matched ? (r.calls?.length ? `${r.calls.length} trade call${r.calls.length > 1 ? 's' : ''}` : 'yes') : r.value ? 'true' : checked.length ? `${checked.length} new item${checked.length > 1 ? 's' : ''}, no match` : 'nothing new';
+  trace({
+    type: 'check', level, title: `${s.title}: ${head}`, text: r.error || r.detail, ms,
+    data: {
+      kind: c.kind, value: !!r.value, new: !!r.event, detail: r.detail, error: r.error, fetched,
+      items: checked.length ? checked.map((x) => ({ text: String(x.item.text || '').slice(0, 700), url: x.item.url, at: x.item.at, author: x.item.author, match: x.match, reason: x.reason, calls: x.calls?.length ? x.calls.map(describeCall) : undefined })) : undefined,
+      latest: !checked.length && s.state?.latest ? { text: String(s.state.latest.text || '').slice(0, 280), at: s.state.latest.at, url: s.state.latest.url } : undefined
+    }
+  });
+}
+
+// outgoing HTTP from signals and notifications (AI calls are recorded on their own)
+export function tracedFetch(f) {
+  return async (url, opts = {}) => {
+    const t0 = Date.now();
+    const method = (opts.method || 'GET').toUpperCase();
+    const u = redactUrl(String(url));
+    const host = (() => { try { return new URL(String(url)).host; } catch { return ''; } })();
+    try {
+      const r = await f(url, opts);
+      const len = Number(r.headers?.get?.('content-length')) || undefined;
+      const extra = {};
+      for (const h of ['x-rate-limit-remaining', 'x-rate-limit-reset', 'retry-after']) { const v = r.headers?.get?.(h); if (v) extra[h] = v; }
+      trace({ type: 'request', level: r.ok ? 'debug' : r.status === 429 || r.status === 402 ? 'warn' : 'warn', title: `${method} ${host} → ${r.status}`, text: u, ms: Date.now() - t0, data: { method, url: u, status: r.status, bytes: len, ...extra } });
+      return r;
+    } catch (e) {
+      trace({ type: 'request', level: 'warn', title: `${method} ${host} failed`, text: `${u} · ${e.message}`, ms: Date.now() - t0, data: { method, url: u, error: e.message } });
+      throw e;
+    }
+  };
+}
+
+// every order a broker is asked to place (and balance/position reads, as details)
+const BROKER_CALLS = { open: 'info', close: 'info', openOption: 'info', closeOption: 'info', closeAll: 'info', balance: 'debug', positions: 'debug' };
+export function tracedBroker(b, acct) {
+  const label = `${acct.name || acct.platform}${b.live ? '' : ' (paper)'}`;
+  return new Proxy(b, {
+    get(target, prop) {
+      const v = target[prop];
+      if (typeof v !== 'function') return v;
+      if (!BROKER_CALLS[prop]) return v.bind(target);
+      return async (...args) => {
+        const t0 = Date.now();
+        const a = args[0] && typeof args[0] === 'object' ? { ...args[0], asset: args[0].asset?.symbol, underlying: args[0].underlying?.symbol, contract: args[0].contract?.id || args[0].contract?.strike } : args[0];
+        try {
+          const r = await v.apply(target, args);
+          const out = prop === 'positions' ? { count: r?.length } : prop === 'balance' ? r : r && typeof r === 'object' ? { orderId: r.orderId, qty: r.qty, price: r.price, fee: r.fee, pnl: r.pnl, nativeStops: r.nativeStops, notes: r.notes } : r;
+          trace({ type: 'broker', level: BROKER_CALLS[prop], title: `${label}: ${prop}${a?.asset ? ' ' + a.asset : ''}${a?.side ? ' ' + a.side : ''} → ok`, text: brokerText(prop, a, r), ms: Date.now() - t0, data: { account: acct.id, platform: acct.platform, live: !!b.live, call: prop, request: a, response: out } });
+          return r;
+        } catch (e) {
+          trace({ type: 'broker', level: 'error', title: `${label}: ${prop}${a?.asset ? ' ' + a.asset : ''} → refused`, text: e.message, ms: Date.now() - t0, data: { account: acct.id, platform: acct.platform, live: !!b.live, call: prop, request: a, error: e.message } });
+          throw e;
+        }
+      };
+    }
+  });
+}
+function brokerText(prop, a, r) {
+  if (prop === 'open') return `${a.spot ? 'buy' : a.side} ${a.asset} $${a.usd}${a.leverage > 1 ? ` at ${a.leverage}×` : ''}${a.stopLossPrice ? ` · stop ${fmtPx(a.stopLossPrice)}` : ''}${a.takeProfitPrice ? ` · target ${fmtPx(a.takeProfitPrice)}` : ''} → filled ${r?.qty ?? '?'} at ${r?.price != null ? fmtPx(r.price) : 'market'}`;
+  if (prop === 'close') return `close ${a.qty ?? 'all'} ${a.asset} ${a.side || ''} → ${r?.qty ?? '?'} at ${r?.price != null ? fmtPx(r.price) : 'market'}`;
+  if (prop === 'balance') return r ? `${r.currency} ${r.total} total, ${r.free} free` : '';
+  if (prop === 'positions') return `${r?.length ?? 0} open`;
+  return '';
 }

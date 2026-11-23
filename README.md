@@ -76,6 +76,28 @@ Public **Telegram channels** (`t.me/<name>`) are read with no key.
 - **twitterapi.io**: each check costs 15 credits ($0.00015) per post returned, with a minimum of 15 credits even when nothing is new. That gives 43,200 checks × $0.00015 = **$6.48 a month**, whatever he posts. The minimum already covers one post, so posts only add cost when two land in the same check. Several accounts on one signal share one search, so one minimum per check for all of them.
 - The break-even is about 43 posts a day. Under that, the X API is cheaper; above it, twitterapi.io is. Replies to his own threads count as posts.
 
+## Audit trail
+
+**Audit trail** (next to *Backtest*, on every card with ☰, in Plays, and for all boards in the left bar) shows everything that happened, live while a board runs and afterwards:
+
+| Kind | What is recorded |
+|---|---|
+| Checks | Each signal check: true or not, what was fetched, every new post or article with the AI's verdict and the calls it found |
+| AI | Each AI read: model, tokens, time, the post, what was asked, the raw answer, calls kept or dropped by the filters (reuses of an earlier answer too); chat answers |
+| Triggers | Each evaluation and **why** it acted or not ("2 of 2 signals not true", "Cooling down until…", "Next scheduled time…") |
+| Decisions | Trade calls, orders, closes, stop moves, entries waited for and calls not followed, with the post behind them |
+| Orders sent | Every call to a trading platform (paper or real): what was sent, the answer or the refusal, how long it took |
+| Positions | The price of each open position once a minute, with the distance to its stop |
+| Requests | Every outgoing request of a signal (X, Telegram, news…) with its status and time; webhooks received |
+| Changes | Every change you or the chat made: board On/Off, blocks with before → after, settings, accounts, live trading |
+
+- **How much to show:** *Decisions*, *Checks and AI*, or *Everything*. You can also filter by kind, block, period and search, or click *Everything in this run* for one whole check cycle.
+- **Live:** new events appear at the top while the window is open (*Live* / *Paused*).
+- **Export:** CSV or JSON lines.
+- **Storage:** one file per day in `data/audit/`, kept 30 days by default (Settings → Safety). About 1–3 MB a day for a board checking X every 30 s.
+- **Secrets are never written:** keys, tokens, passwords and cookies are masked, and a new key saved in Settings is recorded only by name.
+- **Backtests have their own trail, in simulated time:** what the replay read, the AI's answers, the trigger decisions and every paper order. Open it from the result (*Audit trail (N events)*).
+
 ## Backtesting
 
 **Backtest** (next to *Test run*), or ask in the chat ("backtest this over the last 30 days"), replays a board over a past period:
@@ -231,6 +253,7 @@ server/
   ai/             one call for every provider, SigV4 signer
   brokers/        paper, ccxt, Alpaca, OANDA, IBKR
   market/         prices and candles: sources.js tries Yahoo, Nasdaq, CBOE, exchange perpetuals and ECB rates in turn; RSI/SMA/EMA
+  audit.js        audit trail: async context (board, run, block), redaction, daily JSONL files, queries, CSV
   backtest/       index.js = replay on a simulated clock; history.js = past posts, candles, odds (cached)
   catalog.js      what the pickers list: assets with prices, earnings calendar, SEC filings, call transcripts, Polymarket/Kalshi, option chains, logos
   signals/        price, move, indicator, X, Telegram, Instagram, RSS, news outlets, earnings, earnings call, odds, webhook, time

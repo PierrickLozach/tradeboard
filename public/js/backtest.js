@@ -1,5 +1,6 @@
 // Backtest window: run a board over past days and read what would have happened.
 import { api, modal, esc, toast, money, when } from './ui.js';
+import { openAudit } from './audit.js';
 
 const DAYS = [[7, '7 days'], [14, '14 days'], [30, '30 days'], [60, '60 days'], [90, '90 days'], [180, '6 months'], [365, '1 year']];
 let current = null; // { el, jobId }
@@ -109,8 +110,9 @@ async function showResult(el, id) {
     ${r.calls.length ? `<details class="bt-more"><summary>Trade calls the AI found (${r.calls.length})</summary>${r.calls.map((c) => `<div class="bt-line"><span class="muted">${when(c.at)}</span> <b>${esc(c.text)}</b>${c.post ? ` — “${esc(c.post.text.slice(0, 160))}”${c.post.url ? ` <a href="${esc(c.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}` : ''}</div>`).join('')}</details>` : ''}
     ${r.skipped.length ? `<details class="bt-more"><summary>Not followed, and why (${r.skipped.length})</summary>${r.skipped.map((c) => `<div class="bt-line"><span class="muted">${when(c.at)}</span> ${esc(c.text)}</div>`).join('')}</details>` : ''}
     <details class="bt-more" open><summary>How this was computed</summary><ul class="bt-notes">${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul><p class="muted">Past results do not predict future ones. A backtest cannot see slippage on fast moves, exchange outages or posts deleted since.</p></details>
-    <div class="bt-actions"><button class="btn" data-again>New backtest</button></div>`;
+    <div class="bt-actions"><button class="btn" data-again>New backtest</button>${r.auditCount ? `<button class="btn" data-bt-audit>Audit trail (${r.auditCount} events)</button>` : ''}</div>`;
   body.querySelector('[data-again]').addEventListener('click', () => { body.innerHTML = formHtml(current.board); wireForm(el, current.board); });
+  body.querySelector('[data-bt-audit]')?.addEventListener('click', () => openAudit({ board: current.board, backtest: { id: r.id, title: `${Math.round(p.days)} days${p.label ? ' · ' + p.label : ''}` }, level: 'info' }));
   loadHistory(el, current.board);
 }
 

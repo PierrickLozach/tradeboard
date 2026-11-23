@@ -15,6 +15,7 @@ import { chat, describeTest } from './agent.js';
 import { Catalog, NEWS_OUTLETS, ODDS_CATEGORIES } from './catalog.js';
 import { nextSlot } from './engine.js';
 import { runBacktest } from './backtest/index.js';
+import { Audit, trace, toCsv, LEVELS } from './audit.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ACCOUNT_SECRETS = ['apiKey', 'secret', 'password', 'uid', 'walletAddress', 'privateKey', 'login', 'twofa', 'token'];
@@ -25,6 +26,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   const market = new Market({ exchange: store.data.settings.marketExchange, fetchImpl });
   const clients = new Set();
   const emit = (ev) => { const s = `data: ${JSON.stringify(ev.type === 'board' ? { type: 'board', board: publicBoard(ev.board) } : ev)}\n\n`; for (const c of clients) c.write(s); };
+  const audit = new Audit({ dir: path.join(dataDir, 'audit'), emit: (ev) => emit({ type: 'audit', ev }), days: Number(store.data.settings.auditDays) || 30 }).makeDefault();
+  setInterval(() => audit.prune(), 6 * 3600000).unref();
   const catalog = new Catalog({ market, fetchImpl });
   const engine = new Engine({ store, box, market, catalog, emit, fetchImpl });
   const db = store.data;
@@ -55,6 +58,101 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     next();
   });
   app.use(express.json({ limit: '2mb' }));
+  // who changed what: every successful change made through the app is written to the audit trail
+  app.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || !req.path.startsWith('/api/')) return next();
+    let r;
+    try { r = describeChange(req); } catch { r = null; }
+    if (!r) return next();
+    const before = r.before?.();
+    res.on('finish', () => {
+      if (res.statusCode >= 400) return;
+      try {
+        const extra = r.after ? r.after(before) : {};
+        if (extra === null) return;
+        trace({ type: 'config', level: r.level || 'info', boardId: r.boardId, nodeId: r.nodeId, source: 'you', title: extra.title || r.title, text: extra.text ?? r.text, data: { request: `${req.method} ${req.path.replace(/\/hooks\/.*/, '/hooks/…')}`, ...(r.data || {}), ...(extra.data || {}) } });
+      } catch {}
+    });
+    next();
+  });
+  const cfgDiff = (a = {}, b = {}) => { const d = {}; for (const k of new Set([...Object.keys(a || {}), ...Object.keys(b || {})])) if (JSON.stringify(a?.[k]) !== JSON.stringify(b?.[k])) d[k] = { from: a?.[k] ?? null, to: b?.[k] ?? null }; return d; };
+  const short = (v) => { const s2 = v == null ? '—' : typeof v === 'object' ? JSON.stringify(v) : String(v); return s2.length > 60 ? s2.slice(0, 57) + '…' : s2; };
+  const diffWords = (d) => Object.entries(d).map(([k, v]) => `${k}: ${short(v.from)} → ${short(v.to)}`).join(', ');
+  const nodeOf = (bid, nid) => db.boards.find((b) => b.id === bid)?.nodes.find((n) => n.id === nid);
+  const boardDiff = (beforeNodes, b) => {
+    const was = new Map(beforeNodes.map((n) => [n.id, n]));
+    const now = new Map(b.nodes.map((n) => [n.id, n]));
+    return {
+      added: b.nodes.filter((n) => !was.has(n.id)).map((n) => n.title),
+      removed: beforeNodes.filter((n) => !now.has(n.id)).map((n) => n.title),
+      changed: b.nodes.filter((n) => was.has(n.id) && JSON.stringify(was.get(n.id).config) !== JSON.stringify(n.config)).map((n) => ({ block: n.title, changes: cfgDiff(was.get(n.id).config, n.config) }))
+    };
+  };
+  function describeChange(req) {
+    const m = req.method, p = req.path, b = req.body || {};
+    let x;
+    if (p === '/api/login' || /\/test$/.test(p)) return null;
+    if (m === 'POST' && p === '/api/boards') return { title: 'Board created', text: b.name || 'New board', after: () => ({ data: { boardId: db.boards.at(-1)?.id } }) };
+    if ((x = p.match(/^\/api\/boards\/([^/]+)$/))) {
+      const id = x[1];
+      const bd = db.boards.find((y) => y.id === id);
+      if (m === 'DELETE') return { boardId: id, level: 'event', title: 'Board deleted', text: bd?.name };
+      if (m === 'PATCH') {
+        const was = { name: bd?.name, status: bd?.status, accountId: bd?.accountId };
+        return { boardId: id, level: b.status ? 'event' : 'info', before: () => was, after: (w) => {
+          const now = db.boards.find((y) => y.id === id) || {};
+          const d = cfgDiff(w, { name: now.name, status: now.status, accountId: now.accountId });
+          if (!Object.keys(d).length) return null;
+          return { title: d.status ? `Board switched ${now.status === 'on' ? 'On' : 'Off'}` : d.name ? 'Board renamed' : 'Board account changed', text: diffWords(d), data: { changes: d } };
+        } };
+      }
+    }
+    if ((x = p.match(/^\/api\/boards\/([^/]+)\/(duplicate|graph|nodes|edges)(?:\/([^/]+))?(?:\/(run|reset|duplicate))?$/))) {
+      const [, id, what, sub, verb] = x;
+      if (what === 'duplicate') return { boardId: id, title: 'Board duplicated' };
+      if (what === 'graph') { const was = structuredClone(db.boards.find((y) => y.id === id)?.nodes || []); return { boardId: id, title: 'Board replaced', after: () => ({ data: boardDiff(was, db.boards.find((y) => y.id === id)) }) }; }
+      if (what === 'edges') return { boardId: id, title: m === 'DELETE' ? 'Link removed' : 'Link added', text: m === 'POST' ? `${nodeOf(id, b.from)?.title || b.from} → ${nodeOf(id, b.to)?.title || b.to}` : '' };
+      if (what === 'nodes' && !sub && m === 'POST') return { boardId: id, title: 'Block added', after: () => { const n = db.boards.find((y) => y.id === id)?.nodes.at(-1); return { text: n?.title, data: { nodeId: n?.id, type: n?.type, config: n?.config } }; } };
+      if (what === 'nodes' && sub && verb === 'run') return { boardId: id, nodeId: sub, level: 'event', title: 'Action run by hand', text: nodeOf(id, sub)?.title };
+      if (what === 'nodes' && sub && verb === 'reset') return { boardId: id, nodeId: sub, title: 'Block reset', text: nodeOf(id, sub)?.title };
+      if (what === 'nodes' && sub && verb === 'duplicate') return { boardId: id, nodeId: sub, title: 'Block duplicated', text: nodeOf(id, sub)?.title };
+      if (what === 'nodes' && sub && m === 'DELETE') { const n = nodeOf(id, sub); return { boardId: id, nodeId: sub, title: 'Block deleted', text: n?.title, data: { config: n?.config } }; }
+      if (what === 'nodes' && sub && m === 'PATCH') {
+        if (Object.keys(b).every((k) => k === 'x' || k === 'y')) return null; // moved on the canvas
+        const n = nodeOf(id, sub);
+        const was = { title: n?.title, config: structuredClone(n?.config || {}) };
+        return { boardId: id, nodeId: sub, before: () => was, after: (w) => {
+          const now = nodeOf(id, sub) || {};
+          const d = cfgDiff(w.config, now.config);
+          if (w.title !== now.title) d.title = { from: w.title, to: now.title };
+          if (!Object.keys(d).length && !b.resetState) return null;
+          return { title: `Block changed: ${now.title}`, text: diffWords(d) || 'state reset', data: { changes: d } };
+        } };
+      }
+    }
+    if ((x = p.match(/^\/api\/boards\/([^/]+)\/backtest$/))) return { boardId: x[1], title: 'Backtest started', text: `${b.days || 30} days${b.changes?.length ? ' with other settings' : ''}`, data: { params: b } };
+    if ((x = p.match(/^\/api\/boards\/([^/]+)\/chat$/))) return { boardId: x[1], title: 'Chat message', text: String(b.text || '').slice(0, 300) };
+    if (m === 'DELETE' && (x = p.match(/^\/api\/pending\/([^/]+)$/))) { const w = (db.pending || []).find((y) => y.id === x[1]); return { boardId: w?.boardId, nodeId: w?.actionId, title: 'Waiting entry cancelled by hand' }; }
+    if (m === 'POST' && (x = p.match(/^\/api\/positions\/([^/]+)\/close$/))) { const ps = db.positions.find((y) => y.id === x[1]); return { boardId: ps?.boardId, nodeId: ps?.actionId, level: 'event', title: 'Position closed by hand', text: ps ? `${ps.side} ${ps.asset.symbol}` : '' }; }
+    if (p === '/api/settings') {
+      const was = structuredClone({ ...db.settings, secrets: undefined });
+      return { level: 'liveTrading' in b ? 'event' : 'info', before: () => was, after: (w) => {
+        const d = cfgDiff(w, { ...db.settings, secrets: undefined });
+        const secretsTouched = Object.keys(b).filter((k) => /token|key|session|secret/i.test(k) && b[k] && !String(b[k]).startsWith('••••'));
+        if (!Object.keys(d).length && !secretsTouched.length) return null;
+        return { title: d.liveTrading ? `Live trading switched ${db.settings.liveTrading ? 'ON' : 'off'}` : 'Settings changed', text: [diffWords(d), secretsTouched.length ? `new ${secretsTouched.join(', ')} saved` : ''].filter(Boolean).join(' · '), data: { changes: d, newlySaved: secretsTouched } };
+      } };
+    }
+    if (p === '/api/accounts/paper/reset') return { level: 'event', title: 'Paper account reset', text: `$${b.balance || 10000}` };
+    if ((x = p.match(/^\/api\/(providers|accounts)(?:\/([^/]+))?$/))) {
+      const kind = x[1] === 'providers' ? 'AI provider' : 'Trading account';
+      const name = x[2] ? db[x[1]].find((y) => y.id === x[2])?.name : b.name;
+      return { level: x[1] === 'accounts' ? 'event' : 'info', title: `${kind} ${m === 'POST' ? 'added' : m === 'DELETE' ? 'removed' : 'changed'}`, text: name || b.type || b.platform || '', data: { fields: Object.keys(b) } };
+    }
+    if (/^\/api\/backtests\//.test(p) && m === 'DELETE') return { title: 'Backtest deleted' };
+    if (/^\/api\/(sources|providers)\/test$/.test(p)) return null;
+    return { title: `${m} ${p}`, text: '' };
+  }
   app.use('/hooks', express.text({ type: () => true, limit: '64kb' }));
 
   const fails = new Map();
@@ -129,6 +227,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     const s = db.settings;
     for (const k of ['liveTrading']) if (k in b) s[k] = b[k] === true;
     for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
+    if ('auditDays' in b) { s.auditDays = Math.min(365, Math.max(1, Number(b.auditDays) || 30)); audit.days = s.auditDays; audit.prune(); }
     if (s.tickSeconds && s.tickSeconds < 5) s.tickSeconds = 5;
     for (const k of ['defaultProviderId', 'judgeProviderId']) if (k in b) s[k] = b[k] || null;
     if ('xRssTemplate' in b) s.xRssTemplate = String(b.xRssTemplate || '').trim();
@@ -280,6 +379,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
 
   // ---------- boards
   app.get('/api/boards', wrap(() => db.boards.map(boardSummary)));
+  app.get('/api/boards/full', wrap(() => db.boards.map((b) => ({ id: b.id, name: b.name, nodes: b.nodes.map((n) => ({ id: n.id, type: n.type, title: n.title })) }))));
   app.post('/api/boards', wrap((req) => { const b = newBoard(req.body?.name || 'New board'); if (req.body?.accountId) b.accountId = req.body.accountId; db.boards.push(b); store.save(); return publicBoard(b); }));
   app.get('/api/boards/:id', wrap((req) => publicBoard(getBoard(req.params.id))));
   app.patch('/api/boards/:id', wrap((req) => {
@@ -412,9 +512,12 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
         job.status = 'done'; job.progress = 1; job.phase = 'Done'; job.resultId = r.id;
         const dir = path.join(dataDir, 'backtests');
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        const trail = r.audit || [];
+        delete r.audit;
+        fs.writeFileSync(path.join(dir, r.id + '.audit.json'), JSON.stringify({ events: trail.slice().reverse(), total: r.auditCount ?? trail.length }), { mode: 0o600 });
         fs.writeFileSync(path.join(dir, r.id + '.json'), JSON.stringify(r), { mode: 0o600 });
         const keep = [btSummary(r), ...(db.backtests || [])];
-        for (const old of keep.slice(50)) fs.rmSync(path.join(dir, old.id + '.json'), { force: true });
+        for (const old of keep.slice(50)) { fs.rmSync(path.join(dir, old.id + '.json'), { force: true }); fs.rmSync(path.join(dir, old.id + '.audit.json'), { force: true }); }
         db.backtests = keep.slice(0, 50);
         store.save();
         opts.onDone?.(r);
@@ -440,6 +543,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     if (!/^bt_[a-f0-9]{10}$/.test(req.params.id)) throw err('Backtest not found', 404);
     db.backtests = (db.backtests || []).filter((r) => r.id !== req.params.id);
     fs.rmSync(path.join(dataDir, 'backtests', req.params.id + '.json'), { force: true });
+    fs.rmSync(path.join(dataDir, 'backtests', req.params.id + '.audit.json'), { force: true });
     store.save();
   }));
 
@@ -451,8 +555,12 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     b.chat.push({ role: 'user', text, at: Date.now() });
     touch(b);
     let r;
+    const beforeNodes = structuredClone(b.nodes);
+    const c0 = Date.now();
     try { r = await chat({ engine, board: b, text, provider: engine.provider() }); }
     catch (e) { r = { reply: `The AI provider failed: ${e.message}`, error: true }; }
+    trace({ type: 'ai', boardId: b.id, level: r.error ? 'error' : 'info', title: r.error ? 'Chat: the AI failed' : 'Chat: the AI answered', text: String(r.reply || '').slice(0, 400), ms: Date.now() - c0, data: { purpose: 'chat', message: text, reply: r.reply, changedBoard: !!r.changed, status: r.status, backtest: r.backtest } });
+    if (r.changed) { const d = boardDiff(beforeNodes, b); trace({ type: 'config', boardId: b.id, level: 'info', source: 'chat', title: 'The chat changed the board', text: [d.added.length ? `added ${d.added.join(', ')}` : '', d.removed.length ? `removed ${d.removed.join(', ')}` : '', d.changed.length ? `changed ${d.changed.map((c) => `${c.block} (${diffWords(c.changes)})`).join('; ')}` : ''].filter(Boolean).join(' · ') || 'same blocks, new links', data: d }); }
     let reply = r.reply;
     if (r.changed) {
       const t = await engine.runBoard(b, { test: true }).catch(() => null);
@@ -492,6 +600,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
         (n.state.inbox ||= []).push({ id: 'h' + now + Math.random().toString(36).slice(2, 6), text: text.slice(0, 4000) || '(empty)', at: now, author: 'webhook' });
         n.state.inbox = n.state.inbox.slice(-20);
         found++;
+        trace({ type: 'request', boardId: b.id, nodeId: n.id, level: 'info', source: 'webhook', title: 'Webhook received', text: text.slice(0, 300), data: { from: req.ip, bytes: text.length, boardOn: b.status === 'on' } });
         if (b.status === 'on') setTimeout(() => engine.runBoard(b).then(() => store.save()).catch(() => {}), 10);
       }
     }
@@ -499,6 +608,20 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     if (!found) return res.status(404).json({ error: 'Unknown webhook' });
     res.json({ ok: true });
   });
+
+  // ---------- audit trail
+  const auditFilter = (q) => ({ boardId: q.board || undefined, nodeId: q.node || undefined, run: q.run || undefined, level: LEVELS.includes(q.level) ? q.level : 'info', types: q.types ? String(q.types).split(',').filter(Boolean) : undefined, q: q.q ? String(q.q).slice(0, 200) : undefined, from: q.from ? Number(q.from) || Date.parse(q.from) : undefined, to: q.to ? Number(q.to) || Date.parse(q.to) : undefined, before: q.before ? Number(q.before) : undefined, source: q.source || undefined });
+  app.get('/api/audit', wrap((req) => ({ events: audit.query({ ...auditFilter(req.query), limit: Math.min(1000, Number(req.query.limit) || 300) }), stats: audit.stats() })));
+  app.get('/api/audit/export', (req, res) => {
+    const events = audit.query({ ...auditFilter(req.query), limit: 5000 }).reverse();
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    if (req.query.format === 'csv') return res.set({ 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="tradeboard-audit-${stamp}.csv"` }).send(toCsv(events));
+    res.set({ 'content-type': 'application/x-ndjson; charset=utf-8', 'content-disposition': `attachment; filename="tradeboard-audit-${stamp}.jsonl"` }).send(events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  });
+  app.get('/api/backtests/:id/audit', wrap((req) => {
+    if (!/^bt_[a-f0-9]{10}$/.test(req.params.id)) throw err('Backtest not found', 404);
+    try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'backtests', req.params.id + '.audit.json'), 'utf8')); } catch { return { events: [], total: 0 }; }
+  }));
 
   // ---------- live events
   app.get('/api/events', (req, res) => {
@@ -515,8 +638,9 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
   if (startEngine) engine.start();
-  const shutdown = () => { engine.stop(); store.flush(); };
-  return { app, store, engine, market, box, catalog, shutdown };
+  if (startEngine) trace({ type: 'system', level: 'info', title: 'Tradeboard started', text: `${db.boards.filter((b) => b.status === 'on').length} board(s) On · live trading ${db.settings.liveTrading ? 'ON' : 'off'}`, data: { boardsOn: db.boards.filter((b) => b.status === 'on').map((b) => b.name) } });
+  const shutdown = () => { if (startEngine) trace({ type: 'system', level: 'info', title: 'Tradeboard stopped' }); engine.stop(); store.flush(); audit.flush(); };
+  return { app, store, engine, market, box, catalog, audit, shutdown };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

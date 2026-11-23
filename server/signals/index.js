@@ -131,6 +131,7 @@ async function textSignal(node, ctx, { test, now }) {
   else if (c.kind === 'webhook') { items = test ? (st.recentHooks || []) : (st.inbox || []).splice(0); if (!test) { st.inbox = []; st.recentHooks = [...items, ...(st.recentHooks || [])].slice(0, 5); } }
   else items = await fetchItems(c, test ? { ...structuredClone(st), sinceId: null, sinceTime: null } : st, ctx);
   st.lastFetch = now;
+  st.lastFetched = items.length;
   st.seen ||= [];
   const firstRun = !st.primed && c.kind !== 'webhook';
   if (items.length) st.latest = { text: items[0].text.slice(0, 280), at: items[0].at, url: items[0].url, author: items[0].author };

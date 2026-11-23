@@ -45,7 +45,7 @@ const OUTLET_NAMES = { bloomberg: 'Bloomberg', reuters: 'Reuters', wsj: 'WSJ', f
 const shortUrl = (u) => { try { const x = new URL(u); return x.host + (x.pathname.length > 1 ? x.pathname.slice(0, 24) : ''); } catch { return u || 'feed'; } };
 
 const head = (label, badge, extra = '') => `<div class="head" data-drag><div class="grow">${label}${badge || ''}</div>${extra}
-  <button data-act="edit-node" title="Edit" aria-label="Edit">✎</button><button data-act="dup-node" title="Duplicate" aria-label="Duplicate">⧉</button><button data-act="del-node" title="Delete" aria-label="Delete">✕</button></div>`;
+  <button data-act="audit-node" title="What this block did" aria-label="What this block did">☰</button><button data-act="edit-node" title="Edit" aria-label="Edit">✎</button><button data-act="dup-node" title="Duplicate" aria-label="Duplicate">⧉</button><button data-act="del-node" title="Delete" aria-label="Delete">✕</button></div>`;
 const ports = (type) => (type === 'signal' ? '<div class="port out" data-port="out"></div>' : type === 'trigger' ? '<div class="port in" data-port="in"></div><div class="port out" data-port="out"></div>' : '<div class="port in" data-port="in"></div>');
 
 const statusBadge = (st, board) => (st.error ? '<span class="badge red">Error</span>' : board.status === 'on' ? '<span class="badge green">Live</span>' : '<span class="badge">Idle</span>');

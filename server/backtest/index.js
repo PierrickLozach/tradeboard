@@ -6,6 +6,7 @@ import { emptyDb } from '../store.js';
 import { resolveAsset } from '../market/index.js';
 import { candleHistory, postHistory, oddsHistory, TF_MS, HistoryError } from './history.js';
 import { describeCall } from '../signals/calls.js';
+import { Audit, withTrace, trace } from '../audit.js';
 
 const TEXT = ['x', 'telegram', 'rss', 'news', 'webhook', 'instagram'];
 const WINDOW_MS = { '15m': 9e5, '1h': 36e5, '4h': 144e5, '24h': 864e5, '7d': 6048e5, '30d': 2592e6 };
@@ -224,7 +225,7 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
   }
   const jobs = toRead.filter(Boolean);
   let done = 0, aiErrors = 0;
-  const worker = async () => { while (jobs.length) { const j = jobs.shift(); try { await j(); } catch { aiErrors++; } done++; progress(`The AI is reading the posts (${done}/${toRead.filter(Boolean).length})`, 0.3 + 0.4 * (done / Math.max(1, toRead.filter(Boolean).length))); } };
+  const worker = async () => { while (jobs.length) { const j = jobs.shift(); try { await withTrace({ silent: true }, j); } catch { aiErrors++; } done++; progress(`The AI is reading the posts (${done}/${toRead.filter(Boolean).length})`, 0.3 + 0.4 * (done / Math.max(1, toRead.filter(Boolean).length))); } };
   if (jobs.length) await Promise.all(Array.from({ length: 4 }, worker));
   if (aiErrors) notes.push(`The AI could not read ${aiErrors} post(s); they count as no call`);
 
@@ -244,18 +245,24 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
   const equity = [];
   const paper = () => engine.broker('paper');
   const every = Math.max(1, Math.floor(times.length / 600));
-  for (let i = 0; i < times.length; i++) {
-    clock.t = market.now = times[i];
-    await engine.tick();
-    if (i % every === 0 || i === times.length - 1) {
-      if (times[i] % tfMs === 0 || i === times.length - 1) equity.push([times[i], (await paper().balance()).total]);
+  // the audit trail of the replay, in simulated time: checks that found something, AI reads, trigger decisions, orders
+  const audit = new Audit({ now: () => clock.t, memoryMax: 6000, accept: (ev) => ev.level !== 'debug' && !['request', 'position'].includes(ev.type) });
+  await withTrace({ audit, source: 'backtest', boardId: board.id }, async () => {
+    clock.t = from;
+    trace({ type: 'system', level: 'info', title: `Backtest from ${new Date(from).toISOString().slice(0, 16).replace('T', ' ')} to ${new Date(to).toISOString().slice(0, 16).replace('T', ' ')} UTC`, text: `${label ? label + ' · ' : ''}$${startBalance} paper · ${baseTf} candles · orders ${latency / 1000} s after each post`, data: { posts: [...posts.values()].reduce((s2, l) => s2 + l.length, 0), postsFetched, xCost: Math.round(xCost * 100) / 100, prices: [...market.sources] } });
+    for (let i = 0; i < times.length; i++) {
+      clock.t = market.now = times[i];
+      await engine.tick();
+      if (i % every === 0 || i === times.length - 1) {
+        if (times[i] % tfMs === 0 || i === times.length - 1) equity.push([times[i], (await paper().balance()).total]);
+      }
+      if (i % 200 === 0) { progress(`Replaying ${new Date(times[i]).toISOString().slice(0, 16).replace('T', ' ')} UTC`, 0.7 + 0.28 * (i / times.length)); await new Promise((r) => setImmediate(r)); }
     }
-    if (i % 200 === 0) { progress(`Replaying ${new Date(times[i]).toISOString().slice(0, 16).replace('T', ' ')} UTC`, 0.7 + 0.28 * (i / times.length)); await new Promise((r) => setImmediate(r)); }
-  }
+  });
   clock.t = market.now = to;
 
   // ---- results
-  const end = (await paper().balance()).total;
+  const end = (await withTrace({ audit, source: 'backtest' }, () => paper().balance())).total;
   const trades = [];
   for (const p of db.positions) {
     const play = db.plays.find((x) => x.positionId === p.id && x.type === 'order');
@@ -308,7 +315,7 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
   return {
     id: 'bt_' + crypto.randomBytes(5).toString('hex'), boardId: board.id, boardName: board.name, at: Date.now(),
     params: { from, to, days: round2((to - from) / 864e5), startBalance, latencySeconds, maxPosts, timeframe: baseTf, label },
-    summary, equity: equity.map(([t, v]) => [t, round2(v)]), benchmark: benchmark?.curve || null, trades: trades.slice(0, 500), calls: calls.slice(0, 300), skipped: skipped.slice(0, 300), notes: [...new Set(notes)]
+    summary, audit: audit.all(), auditCount: audit.seq, equity: equity.map(([t, v]) => [t, round2(v)]), benchmark: benchmark?.curve || null, trades: trades.slice(0, 500), calls: calls.slice(0, 300), skipped: skipped.slice(0, 300), notes: [...new Set(notes)]
   };
 }
 
