@@ -11,6 +11,8 @@ import { SIGNAL_KINDS } from './signals/index.js';
 import { Engine, PAPER_ACCOUNT } from './engine.js';
 import { applyGraph, normalizeNode, newBoard, layout } from './board.js';
 import { chat, describeTest } from './agent.js';
+import { Catalog, NEWS_OUTLETS, ODDS_CATEGORIES } from './catalog.js';
+import { nextSlot } from './engine.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ACCOUNT_SECRETS = ['apiKey', 'secret', 'password', 'uid', 'walletAddress', 'privateKey', 'login', 'twofa', 'token'];
@@ -21,7 +23,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   const market = new Market({ exchange: store.data.settings.marketExchange, fetchImpl });
   const clients = new Set();
   const emit = (ev) => { const s = `data: ${JSON.stringify(ev.type === 'board' ? { type: 'board', board: publicBoard(ev.board) } : ev)}\n\n`; for (const c of clients) c.write(s); };
-  const engine = new Engine({ store, box, market, emit, fetchImpl });
+  const catalog = new Catalog({ market, fetchImpl });
+  const engine = new Engine({ store, box, market, catalog, emit, fetchImpl });
   const db = store.data;
   let exchangesCache = null;
 
@@ -73,7 +76,10 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   const touch = (b) => { b.updatedAt = Date.now(); store.save(); emit({ type: 'board', board: b }); };
   function publicBoard(b) {
     const out = structuredClone(b);
-    for (const n of out.nodes) if (n.state) { delete n.state.seen; delete n.state.inbox; }
+    for (const n of out.nodes) {
+      if (n.state) { delete n.state.seen; delete n.state.inbox; delete n.state.per; delete n.state.pending; }
+      if (n.type === 'trigger' && n.config.mode === 'schedule') { try { n.next = nextSlot(n.config.schedule, Date.now()); } catch {} }
+    }
     out.positions = db.positions.filter((p) => p.boardId === b.id && p.status === 'open');
     out.pending = (db.pending || []).filter((w) => w.boardId === b.id && w.status === 'waiting');
     return out;
@@ -102,7 +108,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   // ---------- meta
   app.get('/api/meta', wrap(() => {
     exchangesCache ||= ccxtExchanges();
-    return { ai: CATALOGUE, platforms: PLATFORMS, exchanges: exchangesCache, signalKinds: SIGNAL_KINDS };
+    return { ai: CATALOGUE, platforms: PLATFORMS, exchanges: exchangesCache, signalKinds: SIGNAL_KINDS, outlets: Object.fromEntries(Object.entries(NEWS_OUTLETS).map(([k, v]) => [k, v.name])), oddsCategories: Object.fromEntries(Object.entries(ODDS_CATEGORIES).map(([k, v]) => [k, v.label])) };
   }));
   app.get('/api/state', wrap(() => ({
     boards: db.boards.map(boardSummary).sort((a, b) => b.updatedAt - a.updatedAt),
@@ -113,7 +119,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   function publicSettings() {
     const { secrets, ...s } = db.settings;
     const x = box.open(secrets?.x) || {};
-    return { ...s, xBearerToken: mask(x.bearerToken), twitterapiKey: mask(x.twitterapiKey) };
+    const ig = box.open(secrets?.instagram) || {};
+    return { ...s, xBearerToken: mask(x.bearerToken), twitterapiKey: mask(x.twitterapiKey), instagramSessionId: mask(ig.sessionId) };
   }
   app.patch('/api/settings', wrap((req) => {
     const b = req.body || {};
@@ -124,6 +131,12 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     for (const k of ['defaultProviderId', 'judgeProviderId']) if (k in b) s[k] = b[k] || null;
     if ('xRssTemplate' in b) s.xRssTemplate = String(b.xRssTemplate || '').trim();
     if ('marketExchange' in b) { s.marketExchange = String(b.marketExchange || 'binance'); market.setExchange(s.marketExchange); }
+    if ('instagramRssTemplate' in b) s.instagramRssTemplate = String(b.instagramRssTemplate || '').trim();
+    if ('instagramSessionId' in b && !String(b.instagramSessionId ?? '').startsWith('••••')) {
+      s.secrets ||= {};
+      const v = String(b.instagramSessionId || '').trim().replace(/^sessionid=/, '').replace(/;.*$/, '');
+      if (v) s.secrets.instagram = box.seal({ sessionId: decodeURIComponent(v) }); else if (b.instagramSessionId === null) s.secrets.instagram = null;
+    }
     if ('xSource' in b) s.xSource = ['xapi', 'twitterapiio', 'rss'].includes(b.xSource) ? b.xSource : null;
     for (const [field, key] of [['xBearerToken', 'bearerToken'], ['twitterapiKey', 'twitterapiKey']]) {
       if (!(field in b) || String(b[field] ?? '').startsWith('••••')) continue;
@@ -234,6 +247,35 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     return { asset: a, range: req.query.range || '1W', candles: candles.map((c) => [c.t, c.c]), price: last?.price ?? candles.at(-1)?.c, change24h: last?.change24h };
   }));
 
+  // ---------- catalog (pickers)
+  app.get('/api/catalog/assets', wrap(async (req) => catalog.assets(String(req.query.cat || 'stocks'), String(req.query.q || '').slice(0, 40))));
+  app.get('/api/catalog/earnings', wrap(async (req) => (await catalog.earningsCalendar({ days: Math.min(30, Number(req.query.days) || 10), q: String(req.query.q || '') })).slice(0, 150)));
+  app.get('/api/catalog/earnings/:symbol', wrap(async (req) => {
+    const sym = String(req.params.symbol).toUpperCase();
+    const [next, history, calls] = await Promise.all([catalog.nextEarnings(sym).catch(() => null), catalog.earningsHistory(sym).catch(() => []), catalog.transcripts(sym).catch(() => [])]);
+    return { symbol: sym, next, history: history.slice(0, 4), lastCall: calls[0] || null };
+  }));
+  app.get('/api/catalog/odds', wrap(async (req) => catalog.odds({ venue: req.query.venue === 'kalshi' ? 'kalshi' : 'polymarket', cat: String(req.query.cat || 'trending'), q: String(req.query.q || '').slice(0, 80) })));
+  app.get('/api/catalog/option', wrap(async (req) => {
+    const a = resolveAsset(String(req.query.asset || 'SPY'), req.query.market || undefined);
+    const chain = await catalog.optionChain(a);
+    const expiries = [...new Set(chain.contracts.map((c) => c.expiry))].sort();
+    const pick = await catalog.pickOption(a, { right: req.query.right === 'put' ? 'put' : 'call', expiryDays: Number(req.query.expiryDays ?? 30), expiry: req.query.expiry || undefined, strikeMode: String(req.query.strikeMode || 'atm'), strikeValue: Number(req.query.strikeValue) || 0 });
+    return { asset: a, underlyingPrice: chain.underlyingPrice, source: chain.source, expiries: expiries.slice(0, 40), contract: pick };
+  }));
+  // logos for the pickers and cards; a letter badge when none is found
+  const letterBadge = (sym) => {
+    const ch = (String(sym).replace(/[^A-Za-z0-9]/g, '')[0] || '?').toUpperCase();
+    const hue = [...String(sym)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="hsl(${hue},45%,92%)"/><text x="12" y="16.5" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="12" font-weight="700" fill="hsl(${hue},45%,32%)">${ch}</text></svg>`;
+  };
+  app.get('/api/logo/:market/:symbol', async (req, res) => {
+    const l = await catalog.logo(req.params.market, req.params.symbol).catch(() => null);
+    res.set({ 'cache-control': 'public, max-age=86400', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" });
+    if (!l) return res.type('image/svg+xml').send(letterBadge(req.params.symbol));
+    res.type(l.type).send(l.buf);
+  });
+
   // ---------- boards
   app.get('/api/boards', wrap(() => db.boards.map(boardSummary)));
   app.post('/api/boards', wrap((req) => { const b = newBoard(req.body?.name || 'New board'); if (req.body?.accountId) b.accountId = req.body.accountId; db.boards.push(b); store.save(); return publicBoard(b); }));
@@ -250,7 +292,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   function setStatus(b, status) {
     if (b.status === status) return;
     b.status = status;
-    if (status === 'on') { b.armedAt = Date.now(); engine.log(b, 'board', 'Board on', `Watching ${b.nodes.filter((n) => n.type === 'signal').length} signal(s) on ${engine.account(b.accountId).name}`); setTimeout(() => engine.runBoard(b).catch(() => {}), 50); }
+    if (status === 'on') { b.armedAt = Date.now(); for (const n of b.nodes) if (n.type === 'trigger') { n.state ||= {}; n.state.armedAt = Date.now(); n.state.lastSlot = null; if (n.state.status === 'done' && n.config.mode === 'schedule') n.state.status = 'waiting'; } engine.log(b, 'board', 'Board on', `Watching ${b.nodes.filter((n) => n.type === 'signal').length} signal(s) on ${engine.account(b.accountId).name}`); setTimeout(() => engine.runBoard(b).catch(() => {}), 50); }
     else engine.log(b, 'board', 'Board off', 'Stopped watching');
   }
   app.delete('/api/boards/:id', wrap((req) => {
@@ -394,7 +436,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
 
   if (startEngine) engine.start();
   const shutdown = () => { engine.stop(); store.flush(); };
-  return { app, store, engine, market, box, shutdown };
+  return { app, store, engine, market, box, catalog, shutdown };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

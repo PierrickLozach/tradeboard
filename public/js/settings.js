@@ -170,6 +170,8 @@ function dataTab(body, S, refresh) {
     <label class="field"><span>RSS bridge you host (optional)</span><input name="xRssTemplate" value="${esc(s.xRssTemplate || '')}" placeholder="https://rsshub.example.com/twitter/user/{handle}"><span class="hint">{handle} is replaced by the account name. Public Nitter instances are gone; a self-hosted RSSHub needs an X account cookie of its own.</span></label>
     <div class="copy"><input name="testHandle" value="DrProfitCrypto" aria-label="X account to test"><button class="btn" data-testx>Save and test X</button></div>
     <div id="xtest" class="result"></div>
+    <label class="field"><span>Instagram session (sessionid cookie)</span><input name="instagramSessionId" type="password" autocomplete="new-password" placeholder="${esc(s.instagramSessionId ? s.instagramSessionId + ' (saved — leave empty to keep)' : 'paste the sessionid cookie value')}"><span class="hint">Instagram only shows posts to signed-in visitors. Sign in at instagram.com in your browser (a spare account is best), then copy the <code>sessionid</code> cookie (Chrome: ⋮ → More tools → Developer tools → Application → Cookies → instagram.com). It stays encrypted on this computer. Checks every 5 minutes or more to stay under Instagram's limits.</span></label>
+    <label class="field"><span>Or an RSS bridge for Instagram</span><input name="instagramRssTemplate" value="${esc(s.instagramRssTemplate || '')}" placeholder="https://rsshub.example.com/picuki/profile/{handle}"></label>
     <label class="field"><span>Crypto prices from</span><select name="marketExchange">${ex.map((x) => `<option value="${x.id}" ${x.id === s.marketExchange ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select><span class="hint">Public data, no key. Falls back to OKX, Kraken, Coinbase if unreachable. Stocks, forex, indices and commodities come from Yahoo Finance.</span></label>
     <div><button class="btn primary" data-save>Save</button></div>`;
   const save = async () => {
@@ -177,6 +179,7 @@ function dataTab(body, S, refresh) {
     delete v.testHandle;
     if (!v.xBearerToken) delete v.xBearerToken;
     if (!v.twitterapiKey) delete v.twitterapiKey;
+    if (!v.instagramSessionId) delete v.instagramSessionId;
     await api('/api/settings', { method: 'PATCH', body: v });
     await refresh();
   };

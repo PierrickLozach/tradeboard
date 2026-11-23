@@ -18,9 +18,18 @@ export class SourceError extends Error {}
 
 // ------------------------------------------------------------------ X
 export async function xItems(cfg, st, ctx) {
-  const handle = String(cfg.handle || '').replace(/^@/, '').trim();
-  if (!handle) throw new SourceError('No X account given');
+  const handles = [...new Set((cfg.handles?.length ? cfg.handles : [cfg.handle]).map((h) => String(h || '').replace(/^@/, '').trim()).filter(Boolean))];
+  if (!handles.length) throw new SourceError('No X account given');
   const src = ctx.x || {};
+  if (handles.length > 1) {
+    // several accounts: twitterapi.io answers them all with one search (one minimum charge per check)
+    if ((src.source === 'twitterapiio' || (!src.source && !src.bearerToken)) && src.twitterapiKey) return xTwitterApiIoMany(handles, cfg, st, ctx, src.twitterapiKey);
+    st.per ||= {};
+    const all = [];
+    for (const h of handles) all.push(...(await xItems({ ...cfg, handles: null, handle: h }, (st.per[h.toLowerCase()] ||= {}), ctx)));
+    return all.sort((a, b) => (b.at || 0) - (a.at || 0));
+  }
+  const handle = handles[0];
   const order = src.source ? [src.source] : [];
   for (const s of ['xapi', 'twitterapiio', 'rss']) if (!order.includes(s)) order.push(s);
   for (const s of order) {
@@ -82,6 +91,19 @@ async function xTwitterApiIo(handle, cfg, st, ctx, key) {
   })).sort((a, b) => (b.at || 0) - (a.at || 0));
   const newest = items.reduce((m, i) => Math.max(m, i.at || 0), st.sinceTime || 0);
   st.sinceTime = newest || Date.now();
+  return filterReplies(items, cfg);
+}
+
+async function xTwitterApiIoMany(handles, cfg, st, ctx, key) {
+  const base = ctx.twitterapiBase || 'https://api.twitterapi.io';
+  const since = st.sinceTime ? ` since_time:${Math.floor(st.sinceTime / 1000) - 120}` : ` since_time:${Math.floor(Date.now() / 1000) - 3 * 86400}`;
+  const q = `(${handles.map((h) => 'from:' + h).join(' OR ')})${since}`;
+  const j = await getJson(ctx, `${base}/twitter/tweet/advanced_search?queryType=Latest&query=${encodeURIComponent(q)}`, { 'x-api-key': key }, 'twitterapi.io');
+  const items = (j.tweets || []).filter((t) => !t.isRetweet && !t.retweeted_tweet).map((t) => {
+    const h = t.author?.userName || handles.find((x) => (t.url || '').toLowerCase().includes('/' + x.toLowerCase() + '/')) || handles[0];
+    return { id: 'x' + t.id, text: t.text || '', at: Date.parse(t.createdAt) || null, url: t.url || `https://x.com/${h}/status/${t.id}`, author: '@' + h, isReply: !!t.isReply, selfReply: !!t.isReply && String(t.inReplyToUsername || '').toLowerCase() === String(h).toLowerCase(), context: t.quoted_tweet?.text };
+  }).sort((a, b) => (b.at || 0) - (a.at || 0));
+  st.sinceTime = items.reduce((m, i) => Math.max(m, i.at || 0), st.sinceTime || 0) || Date.now();
   return filterReplies(items, cfg);
 }
 

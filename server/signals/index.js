@@ -3,19 +3,24 @@
 //   event = something new happened this check (rising edge or a new matching post)
 import { resolveAsset, rsi, sma, ema } from '../market/index.js';
 import { xItems, telegramItems, feedItems, parseFeed, parseTelegram } from './sources.js';
+import { earningsSignal, earningsCallSignal, outletItems, instagramItems, oddsSignal } from './more.js';
 
 export const SIGNAL_KINDS = {
   price: { label: 'Price level', event: false },
+  earnings: { label: 'Company earnings report', event: true },
+  earnings_call: { label: 'Earnings call (what is said)', event: true },
+  instagram: { label: 'Instagram posts', event: true },
+  odds: { label: 'Prediction market odds (Polymarket, Kalshi)', event: false },
   change: { label: 'Price move (%)', event: false },
   indicator: { label: 'Indicator (RSI, moving averages)', event: false },
   x: { label: 'Posts on X', event: true },
   telegram: { label: 'Telegram channel (public)', event: true },
   rss: { label: 'RSS / Atom feed (blogs, Reddit, YouTube, Substack…)', event: true },
-  news: { label: 'News headlines (Google News)', event: true },
+  news: { label: 'News articles (Bloomberg, Reuters, WSJ, FT, CNBC, AP, Google News)', event: true },
   webhook: { label: 'Webhook (TradingView alerts, scripts)', event: true },
   time: { label: 'Date and time', event: false }
 };
-const POLL = { x: 60, telegram: 30, rss: 120, news: 180, webhook: 0 };
+const POLL = { x: 60, telegram: 30, rss: 120, news: 120, instagram: 300, webhook: 0 };
 const WINDOW_MS = { '15m': 9e5, '1h': 36e5, '4h': 144e5, '24h': 864e5, '7d': 6048e5, '30d': 2592e6 };
 const fmt = (n) => (n == null || !isFinite(n) ? '—' : Math.abs(n) >= 1000 ? n.toLocaleString('en-US', { maximumFractionDigits: 2 }) : Math.abs(n) >= 1 ? n.toFixed(2) : n.toPrecision(4));
 
@@ -96,8 +101,11 @@ export async function evaluateSignal(node, ctx, { test = false } = {}) {
       const v = now >= at;
       return level(st, v, v ? 'Time reached' : 'At ' + new Date(at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }));
     }
-    case 'x': case 'telegram': case 'rss': case 'news': case 'webhook':
+    case 'x': case 'telegram': case 'rss': case 'news': case 'webhook': case 'instagram':
       return textSignal(node, ctx, { test, now });
+    case 'earnings': return earningsSignal(node, ctx, { test, now });
+    case 'earnings_call': return earningsCallSignal(node, ctx, { test, now });
+    case 'odds': return oddsSignal(node, ctx, { cmp, level });
   }
   throw new Error('unknown signal kind ' + c.kind);
 }
@@ -132,7 +140,7 @@ async function textSignal(node, ctx, { test, now }) {
   const maxAge = (Number(c.maxAgeMinutes) || 120) * 60000;
   if (!test) fresh = fresh.filter((i) => !i.at || now - i.at <= maxAge);
   if (!test) { st.seen = [...items.map((i) => i.id), ...st.seen].filter((x, i, a) => a.indexOf(x) === i).slice(0, 400); st.primed = true; }
-  const who = c.kind === 'x' ? '@' + String(c.handle || '').replace(/^@/, '') : c.kind === 'telegram' ? 't.me/' + c.channel : c.kind === 'news' ? 'News' : c.kind === 'webhook' ? 'Webhook' : 'Feed';
+  const who = c.kind === 'x' || c.kind === 'instagram' ? (c.handles?.length ? c.handles.map((h) => '@' + h).join(', ') : '@' + String(c.handle || '').replace(/^@/, '')) : c.kind === 'telegram' ? 't.me/' + c.channel : c.kind === 'news' ? 'News' : c.kind === 'webhook' ? 'Webhook' : 'Feed';
   const checked = [];
 
   if (c.mode === 'calls') {
@@ -185,6 +193,8 @@ function keywordsOk(keywords, text) {
 async function fetchItems(c, st, ctx) {
   if (c.kind === 'x') return xItems(c, st, ctx);
   if (c.kind === 'telegram') return telegramItems(c, ctx);
+  if (c.kind === 'instagram') return instagramItems(c, st, ctx);
+  if (c.kind === 'news' && (c.outlets?.length || !c.query)) return outletItems(c, ctx);
   if (c.kind === 'news') {
     const q = encodeURIComponent(c.query || c.statement || '');
     return feedItems(`https://news.google.com/rss/search?q=${q}&hl=en-US&gl=US&ceid=US:en`, ctx);

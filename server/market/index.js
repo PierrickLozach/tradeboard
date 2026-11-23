@@ -1,6 +1,7 @@
 // Market data: last price and candles for crypto (ccxt public endpoints, no key),
 // stocks, ETFs, indices, forex and commodities (Yahoo Finance chart API).
 import ccxt from 'ccxt';
+import { PriceSources } from './sources.js';
 
 export const CRYPTO = new Set('BTC ETH SOL XRP BNB DOGE ADA TRX AVAX LINK TON SHIB DOT BCH LTC NEAR UNI APT ICP ETC XLM SUI PEPE HBAR FIL ARB OP INJ ATOM IMX RNDR RENDER STX MKR AAVE GRT TIA SEI WIF BONK FET JUP LDO ALGO VET XMR FTM S THETA RUNE FLOKI ENA ONDO TAO HYPE TRUMP KAS PENDLE CRV SAND MANA AXS GALA EGLD XTZ EOS NEO ZEC DASH COMP SNX 1INCH CAKE KAVA MINA FLOW CHZ QNT ORDI JASMINE WLD PYTH JTO STRK ZK ZRO NOT POL'.split(' '));
 export const ALIASES = {
@@ -39,6 +40,7 @@ const TF_MS = { '1m': 6e4, '5m': 3e5, '15m': 9e5, '30m': 18e5, '1h': 36e5, '4h':
 export class Market {
   constructor({ exchange = 'binance', fetchImpl = fetch } = {}) {
     this.fetch = fetchImpl;
+    this.sources = new PriceSources(fetchImpl);
     this.cache = new Map();
     this.setExchange(exchange);
   }
@@ -74,8 +76,9 @@ export class Market {
       if (a.market === 'crypto') {
         return this.#crypto(a.symbol, async (ex, sym) => { const t = await ex.fetchTicker(sym); return { price: t.last ?? t.close, change24h: t.percentage, source: ex.id, symbol: sym, at: Date.now() }; });
       }
-      const y = await this.#yahoo(a, '1d', '5m');
-      return { price: y.price, change24h: y.prevClose ? ((y.price - y.prevClose) / y.prevClose) * 100 : null, source: 'yahoo', symbol: y.ysym, currency: y.currency, at: Date.now() };
+      const y = await this.sources.quote(a, { range: '1d', interval: '5m', light: true });
+      if (y.price == null) throw new Error('no price for ' + a.symbol);
+      return { price: y.price, change24h: y.prevClose ? ((y.price - y.prevClose) / y.prevClose) * 100 : null, source: y.source, symbol: a.symbol, name: y.name, currency: y.currency, at: Date.now() };
     });
   }
   // candles as [{t, o, h, l, c, v}]
@@ -93,25 +96,9 @@ export class Market {
       }
       const yInt = timeframe ? ({ '4h': '1h' }[tf] || tf) : r.yInt;
       const yRange = timeframe ? (TF_MS[yInt] <= 3e5 ? '5d' : TF_MS[yInt] <= 36e5 ? '1mo' : '1y') : r.yRange;
-      const y = await this.#yahoo(a, yRange, yInt);
+      const y = await this.sources.quote(a, { range: yRange, interval: yInt });
       return y.candles.slice(-lim);
     });
-  }
-  ysym(a) {
-    if (a.market === 'forex') return a.symbol.replace('/', '') + '=X';
-    return a.symbol.replace(/\//g, '-');
-  }
-  async #yahoo(a, range, interval) {
-    const ysym = this.ysym(a);
-    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ysym)}?range=${range}&interval=${interval}&includePrePost=false`;
-    const res = await this.fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Tradeboard' }, signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error(`price source answered ${res.status} for ${ysym}`);
-    const j = await res.json();
-    const r = j.chart?.result?.[0];
-    if (!r) throw new Error(j.chart?.error?.description || `unknown symbol ${ysym}`);
-    const q = r.indicators?.quote?.[0] || {};
-    const candles = (r.timestamp || []).map((t, i) => ({ t: t * 1000, o: q.open?.[i], h: q.high?.[i], l: q.low?.[i], c: q.close?.[i], v: q.volume?.[i] })).filter((c) => c.c != null);
-    return { ysym, price: r.meta?.regularMarketPrice ?? candles.at(-1)?.c, prevClose: r.meta?.chartPreviousClose ?? r.meta?.previousClose, currency: r.meta?.currency, candles };
   }
 }
 

@@ -20,18 +20,24 @@ SIGNAL config (field "config"), one of:
   {"kind":"telegram","channel":"some_public_channel","mode":"calls"}   (public Telegram channel, t.me/<channel>)
   {"kind":"rss","url":"https://…/feed","mode":"calls"} · {"kind":"webhook","mode":"calls"}
   Options: "assets":["BTC","ETH"] (only these coins; omit = any coin he calls), "sides":["long","short","close","update"] (omit = all), "minConfidence":0.7, "includeReplies":false, "everySeconds" (X: 15-300, default 60; "the second he tweets" / "as soon as" → 30).
-- ONE STATEMENT in a post (yes/no): {"kind":"x","handle":"elonmusk","mode":"statement","statement":"Elon Musk says he is buying Dogecoin"}
-- {"kind":"news","query":"SEC bitcoin ETF","statement":"The SEC approves a spot Solana ETF"}  (Google News headlines)
+- ONE STATEMENT in a post (yes/no): {"kind":"x","handles":["elonmusk","Tesla"],"mode":"statement","statement":"Elon Musk says he is buying Dogecoin"}  (several accounts: any of them counts; reposts and replies to others don't)
+- Instagram: {"kind":"instagram","handles":["nasa"],"mode":"statement","statement":"…"}
+- News article: {"kind":"news","outlets":["bloomberg","reuters","wsj","ft","cnbc","ap"],"keywords":["Jensen Huang","steps down"],"statement":""}  (an article from any listed outlet counts when it has EVERY keyword; optional statement = an AI must also agree it says it; omit outlets = all six)
+- Company earnings: {"kind":"earnings","symbol":"NVDA","condition":"reported|beat|miss|statement","statement":"raises its full-year revenue guidance","minSurprisePct":0}  (fires when the company files its earnings release with the SEC; beat/miss = EPS vs consensus)
+- Earnings call: {"kind":"earnings_call","symbol":"NVDA","statement":"management says demand for Blackwell exceeds supply"}  (the call transcript, read by an AI)
+- Prediction market odds: {"kind":"odds","venue":"polymarket|kalshi","marketId":"<id>","question":"…","outcome":"Yes","op":"above|below|crosses_above|crosses_below","pct":60}  (only with a market id listed in the context: pick the one that means what the user said, e.g. "a Fed rate cut in December" = the December decision market(s) for a decrease; when several fit (25 bps cut, 50+ bps cut), use one signal per market with trigger logic "any", or ask. If none is listed, tell the user to pick it with + Signal → Prediction markets)
 - {"kind":"rss","url":"https://…/feed","statement":"…"}  (any RSS/Atom feed: blogs, Substack, YouTube channel feeds, Reddit .rss)
 - {"kind":"webhook","statement":""}  (TradingView alert or any script POSTing to the board's URL; empty statement = any call fires)
 - {"kind":"time","at":"2026-12-01T09:00:00Z"}
 Optional on text signals: "keywords":["btc|bitcoin","long"] (every entry must appear; "|" = alternatives) to pre-filter before the AI reads the post.
 Assets: crypto tickers (BTC, ETH, SOL…), US stocks/ETFs (AAPL, NVDA, SPY), forex pairs (EUR/USD), commodities (GC=F gold, CL=F oil), indices (^GSPC, ^NDX, ^FCHI). Add "market" only when ambiguous.
 
-TRIGGER config:
-- {"logic":"all|any","mode":"once|every|schedule"}  "once" = fires the first time, then stops. "every" = fires each time it becomes true, with "cooldownMinutes" (default 60). "schedule" = fires on a schedule (DCA) when its signals hold (or always when it has no signal): "schedule":{"everyMinutes":1440} or "schedule":{"time":"09:00","days":[1,2,3,4,5]} (0 = Sunday, local time).
-- optional "from"/"until" ISO dates (a time window), optional "maxFires".
-- A trigger with no signal and a "from" date fires once at that time.
+TRIGGER config ("when should it act?"):
+- {"when":"anytime","mode":"once|every","logic":"all|any"}  Any time. "once" = acts the first time its signals are true, then stops. "every" = each time they become true again, with "cooldownMinutes" (default 60).
+- {"when":"after","from":"2026-12-01T09:00:00Z","mode":"once"}  Only after a time.  {"when":"before","until":"…"}  Only before a time.  {"when":"between","from":"…","until":"…"}
+- {"when":"schedule","schedule":{"freq":"weekly","weekday":1,"time":"09:00"}}  On a schedule (DCA, rebalancing): freq "minutes" (+"every":15), "hourly" (+"minute":0), "daily" (+"time"), "weekdays" (+"time"), "weekly" (+"weekday" 0=Sunday, +"time"), "monthly" (+"monthday", +"time"). Local time. It starts the next time the slot comes round after the board is switched on. With signals, it only acts on a slot when they are true.
+- A trigger with NO signal acts once as soon as its time allows (anytime = right when the board starts), or on every slot for a schedule.
+- optional "maxFires".
 
 ACTION config:
 - trade: {"kind":"trade","asset":"BTC","side":"long|short|buy|sell","amount":{"type":"usd|pct","value":1000},"leverage":5,"stopLossPct":5,"takeProfitPct":10,"takeProfitSteps":[{"pct":5,"sizePct":50},{"pct":10,"sizePct":50}],"trailingStopPct":null}
@@ -40,11 +46,15 @@ ACTION config:
 - follow (ONLY after a "calls" signal): trades whatever call the post contains, on the coin and in the direction HE says.
   {"kind":"follow","amount":{"type":"usd","value":1000},"instrument":"futures|spot","leverage":5,"useCallLeverage":false,"useCallLevels":true,"stopLossPct":5,"takeProfitPct":null,"sides":["long","short"],"onOpposite":"flip|close|ignore","followCloses":true,"followUpdates":true,"waitForEntry":true,"entryWaitHours":24,"maxChasePct":2,"maxOpenPositions":5}
   useCallLevels = use his stop and targets when he gives them (sanity-checked); stopLossPct/takeProfitPct are the fallback when he gives none. When he says "closing"/"TP hit" the position is closed; "move SL to entry" moves the stop. When his post gives an entry ("long if it breaks 62k", "buy at 58k") the trade waits for that price up to entryWaitHours; maxChasePct = do not enter more than this % past his entry. instrument "spot" = buys only, no leverage. onOpposite "flip" = a short call closes his long and opens the short.
+- option: {"kind":"option","asset":"AAPL","right":"call|put","expiryDays":30,"strikeMode":"atm|otm|itm|delta|fixed","strikeValue":5,"amount":{"type":"usd|contracts","value":500},"takeProfitPct":50,"stopLossPct":50,"closeDaysBeforeExpiry":1}  Buys a call or put: stocks/ETFs/indexes (^GSPC) via paper, Alpaca or IBKR; BTC/ETH via Deribit-style exchanges. otm/itm strikeValue = % away from the price; delta strikeValue = 0.3; take/stop are % of the premium.
 - close: {"kind":"close","asset":"BTC","side":"long|short|any","fraction":100}
+- close_all: {"kind":"close_all","scope":"board|account","filter":"all|long|short|options"}  "board" = what this board opened; "account" = everything on the account.
+- trade "sell" can use "amount":{"type":"all"} to sell everything held, or {"type":"pct","value":50} for half of the holding.
 - notify: {"kind":"notify","url":"https://hooks.slack.com/…","message":"…"}  (Slack, Discord, Teams, ntfy or any webhook)
 - optional "accountId" to send to a specific trading account (else the board's account).
 
 Every node: {"id":"short-stable-id","type":"signal|trigger|action","title":"short human title","config":{…}}.
+Buy & sell = spot ("buy"/"sell", cash amount). Long & short = leverage. Options = option. Close all = close_all.
 Titles: signal = what is watched ("Trade calls from @DrProfitCrypto", "BTC drops 5% in 24h"); trigger = leave "" (the app writes it); action = "Long BTC", "Buy $100 of ETH", "Follow his calls at 5×".
 
 How to work:
@@ -81,11 +91,25 @@ export async function chat({ engine, board, text, provider }) {
   await Promise.all(mentionedAssets(text, board).map(async (s) => {
     try { const p = await engine.market.price(resolveAsset(s)); prices.push(`${s}: ${p.price} (${p.change24h != null ? p.change24h.toFixed(2) + '% 24h' : ''})`); } catch {}
   }));
+  // prediction markets the user may mean: give the model real market ids to use
+  let oddsCtx = '';
+  if (engine.catalog && /polymarket|kalshi|odds|chance|probabilit|prediction market|bet(ting)? market/i.test(text)) {
+    const words = String(text).split(/[,.;!?]| then | and (?=buy|sell|close|long|short|open)/i)[0].replace(/https?:\S+/g, '').replace(/\b(when|if|once|the|a|an|of|on|to|is|are|goes?|gets?|rises?|falls?|drops?|above|below|over|under|more|less|than|chance|chances|odds|probability|polymarket|kalshi|prediction|markets?|buy|sell|long|short|close|all|my|me|i|and|then|at|for|in|by|%|\d+%?)\b/gi, ' ').replace(/[^\w\s'-]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+    const venue = /kalshi/i.test(text) ? 'kalshi' : 'polymarket';
+    // several searches (the search engine is literal): all words, fewer words, first + last word
+    const queries = [...new Set([words.slice(0, 6).join(' '), words.slice(0, 3).join(' '), words.length > 1 ? `${words[0]} ${words.at(-1)}` : '', words.slice(0, 2).join(' ')].filter(Boolean))];
+    const q = queries[0] || '';
+    const found = await Promise.all(queries.map((x) => engine.catalog.odds({ venue, q: x }).catch(() => [])));
+    const seenEv = new Set();
+    const ev = found.flat().filter((e) => !seenEv.has(e.eventId) && seenEv.add(e.eventId)).slice(0, 8);
+    const rows = ev.flatMap((e) => e.markets.slice(0, 8).map((m) => `${venue} id=${m.id} event "${e.event}" market "${m.question}" Yes ${(m.chance * 100).toFixed(1)}%`)).slice(0, 30);
+    if (rows.length) oddsCtx = `\nPrediction markets matching "${q}":\n${rows.join('\n')}`;
+  }
   const accounts = [{ id: 'paper', name: 'Paper trading', platform: 'paper' }, ...engine.db.accounts.map((a) => ({ id: a.id, name: a.name, platform: a.platform === 'ccxt' ? a.config.exchange : a.platform }))];
   const context = `Now: ${new Date().toISOString()}
 Board account: ${board.accountId || 'paper'}. Accounts: ${JSON.stringify(accounts)}
 Max leverage allowed: ${engine.settings.maxLeverage}×.
-Current prices: ${prices.join('; ') || 'none asked'}
+Current prices: ${prices.join('; ') || 'none asked'}${oddsCtx}
 Current board: ${boardForAI(board)}`;
   const history = board.chat.slice(-16).map((m) => ({ role: m.role, content: m.role === 'assistant' ? m.text + (m.rules?.length ? '\n[rules shown: ' + m.rules.map((r) => r.title).join(' | ') + ']' : '') : m.text }));
   const messages = [...history, { role: 'user', content: `${context}\n\nUser: ${text}` }];

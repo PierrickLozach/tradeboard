@@ -116,7 +116,8 @@ test('"every" trigger re-fires on each rising edge, respecting the cooldown', as
 test('schedule trigger without signals (DCA every day)', async () => {
   const { engine, board, store, advance } = setup();
   applyGraph(board, { nodes: [{ id: 't', type: 'trigger', config: { mode: 'schedule', schedule: { everyMinutes: 1440 } } }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'ETH', side: 'buy', amount: { type: 'usd', value: 25 } } }], edges: [{ from: 't', to: 'a' }] });
-  await engine.tick(); assert.equal(store.data.positions.length, 1);
+  await engine.tick(); assert.equal(store.data.positions.length, 0, 'starts at the next slot after Start, like Blink');
+  advance(24 * 3600000); await engine.tick(); assert.equal(store.data.positions.length, 1);
   advance(3600000); await engine.tick(); assert.equal(store.data.positions.length, 1);
   advance(23 * 3600000); await engine.tick(); assert.equal(store.data.positions.length, 2);
 });

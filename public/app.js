@@ -3,6 +3,7 @@ import { api, $, $$, esc, toast, menu, confirmBox, money, num, when, ago } from 
 import { BoardView } from './js/canvas.js';
 import { editSignal, editTrigger, editAction } from './js/editors.js';
 import { openSettings } from './js/settings.js';
+import { signalPicker, triggerPicker, actionPicker, closePicker } from './js/pickers.js';
 
 const S = { meta: null, state: null, board: null, tab: 'chat', sending: false, plays: null, ranges: {} };
 const ctx = { get accounts() { return S.state?.accounts || []; }, get maxLeverage() { return S.state?.settings?.maxLeverage || 20; }, ranges: S.ranges };
@@ -162,6 +163,26 @@ function editNode(n, isNew = false, type = n?.type) {
   if (type === 'trigger') editTrigger(n, { onSave, isNew });
   if (type === 'action') editAction(n, { accounts: S.state.accounts, board: S.board, onSave, isNew, onRun: () => runAction(n) });
 }
+// A block from a picker. Links it when there is only one obvious place for it.
+async function addFromPicker(type, r) {
+  if (r.advanced) { closePicker(); return editNode(null, true, type); }
+  const before = S.board;
+  const res = await api(`/api/boards/${S.board.id}/nodes`, { method: 'POST', body: { type, config: r.config, title: r.title || '' } });
+  let b = res.board;
+  const id = res.node.id;
+  const outs = (n) => before.edges.some((e) => e.from === n.id);
+  const triggers = before.nodes.filter((n) => n.type === 'trigger');
+  const links = [];
+  if (type === 'signal' && triggers.length === 1) links.push([id, triggers[0].id]);
+  if (type === 'trigger') for (const s of before.nodes.filter((n) => n.type === 'signal' && !outs(n))) links.push([s.id, id]);
+  if (type === 'trigger') for (const a of before.nodes.filter((n) => n.type === 'action' && !before.edges.some((e) => e.to === n.id))) links.push([id, a.id]);
+  if (type === 'action' && triggers.length === 1) links.push([triggers[0].id, id]);
+  for (const [from, to] of links) b = await api(`/api/boards/${S.board.id}/edges`, { method: 'POST', body: { from, to } });
+  setBoard(b);
+  requestAnimationFrame(() => view.fit());
+  toast(links.length ? `Added and linked (${links.length} link${links.length > 1 ? 's' : ''})` : 'Added to the board');
+}
+
 async function runAction(n) {
   const acct = S.state.accounts.find((a) => a.id === (n.config.accountId || S.board.accountId));
   const real = acct && acct.platform !== 'paper';
@@ -189,7 +210,13 @@ document.addEventListener('click', async (e) => {
         break;
       case 'toggle-run': await toggleRun(); break;
       case 'account-menu': accountMenu(t); break;
-      case 'add': editNode(null, true, t.dataset.type); break;
+      case 'add': {
+        if (document.querySelector('.picker')?.dataset.type === t.dataset.type) { closePicker(); break; }
+        const fn = { signal: signalPicker, trigger: triggerPicker, action: actionPicker }[t.dataset.type];
+        fn(S, addFromPicker);
+        document.querySelector('.picker').dataset.type = t.dataset.type;
+        break;
+      }
       case 'test-run': {
         t.disabled = true; t.textContent = 'Testing…';
         try { const r = await api(`/api/boards/${S.board.id}/test`, { method: 'POST' }); showTest(r); } finally { t.disabled = false; t.textContent = 'Test run'; }
@@ -209,13 +236,19 @@ document.addEventListener('click', async (e) => {
       case 'toggle-logic': { const n = nodeOf(t); await patchNode(n, { config: { logic: n.config.logic === 'any' ? 'all' : 'any' } }); break; }
       case 'trigger-mode': {
         const n = nodeOf(t);
-        if (t.dataset.mode === 'schedule' && n.config.mode !== 'schedule') return editNode({ ...n, config: { ...n.config, mode: 'schedule', schedule: n.config.schedule || { everyMinutes: 1440 } } });
+        if (t.dataset.mode === 'schedule') return editNode({ ...n, config: { ...n.config, when: 'schedule', mode: 'schedule', schedule: n.config.schedule || { freq: 'weekly', weekday: 1, time: '09:00' } } });
         await patchNode(n, { config: { mode: t.dataset.mode === n.config.mode ? 'once' : t.dataset.mode }, resetState: true });
         break;
       }
       case 'trigger-time': editNode(nodeOf(t)); break;
       case 'rearm': setBoard(await api(`/api/boards/${S.board.id}/nodes/${nodeOf(t).id}/reset`, { method: 'POST' })); break;
-      case 'amount-unit': { const n = nodeOf(t); await patchNode(n, { config: { amount: { type: n.config.amount.type === 'usd' ? 'pct' : 'usd', value: n.config.amount.type === 'usd' ? 10 : 100 } } }); break; }
+      case 'amount-unit': {
+        const n = nodeOf(t);
+        const order = n.config.side === 'sell' ? ['usd', 'pct', 'all'] : ['usd', 'pct'];
+        const next = order[(order.indexOf(n.config.amount.type) + 1) % order.length];
+        await patchNode(n, { config: { amount: { type: next, value: next === 'usd' ? 100 : next === 'pct' ? (n.config.side === 'sell' ? 100 : 10) : 100 } } });
+        break;
+      }
       case 'range': {
         const n = nodeOf(t);
         S.ranges[n.id] = t.dataset.range;

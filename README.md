@@ -61,6 +61,19 @@ X closed its free access (the widget timeline answers "rate limit exceeded" and 
 
 Public **Telegram channels** (`t.me/<name>`) are read with no key.
 
+**What one-minute checks of one account cost** (prices as published on 23 Nov 2026):
+
+| Posts by the account | X API (official) | twitterapi.io |
+|---|---|---|
+| 5 a day (150/month) | $0.75 | ≈ $6.50 |
+| 20 a day (600/month) | $3.00 | ≈ $6.50 |
+| 50 a day (1,500/month) | $7.50 | ≈ $6.55 |
+| 100 a day (3,000/month) | $15.00 | ≈ $6.60 |
+
+- **X API**: $0.005 per post returned (replies included; Tradeboard drops the ones to other people after they are billed). Checks that return nothing cost nothing, and a post read twice in the same UTC day is billed once. Add $0.01 once to look the account up and $0.025 for the first 5 posts.
+- **twitterapi.io**: each check costs 15 credits ($0.00015) per post returned, with a minimum of 15 credits even when nothing is new. That gives 43,200 checks × $0.00015 = **$6.48 a month**, whatever he posts. The minimum already covers one post, so posts only add cost when two land in the same check. Several accounts on one signal share one search, so one minimum per check for all of them.
+- The break-even is about 43 posts a day. Under that, the X API is cheaper; above it, twitterapi.io is. Replies to his own threads count as posts.
+
 ## AI providers
 
 The chat builds and edits boards; text signals use the AI to read each new post or headline ("does this say *X recommends going long BTC*?"). You can use one model for the chat and a smaller, cheaper one for reading posts.
@@ -100,29 +113,41 @@ Use API keys **without withdrawal rights**, ideally on a sub-account, and start 
 
 ## Blocks
 
-**Signals** (what to watch)
-- Price level: above, below, crosses above, crosses below.
-- Price move: up, down or either way by X% within 15 min to 30 days.
-- Indicators: RSI, price vs SMA/EMA, SMA/EMA crosses, on 1m to 1d candles.
-- Posts on X, or a public Telegram channel. They can be read in two ways: **trade calls** (follow what he says, see above), or **one statement** (yes/no, e.g. "Elon says he is buying DOGE").
-- News headlines (Google News search), or any RSS/Atom feed (blogs, Substack, Reddit `.rss`, YouTube channel feeds).
-- Webhook: TradingView alerts or any script. Every webhook signal has its own secret URL `/hooks/<token>`.
-- Date and time.
+**+ Signal**, **+ Trigger** and **+ Action** open pickers laid out like Blink's. Every block can also be written in the chat, and edited with its pencil.
 
-Text signals take a statement ("X recommends going long BTC") and optional keywords to skip obvious non-matches before the AI reads anything. The first check of a feed only learns what is already there, so old posts never fire a trade.
+### Signals: "What should it watch?"
 
-**Triggers** (when): once · every time (with a cooldown) · on a schedule (every N minutes/hours/days, or at a time of day on chosen days, for DCA) · a time window (not before / not after) · all or any of several signals · stop after N fires. A trigger with no signal and a "not before" time fires once at that time.
+| Tab | What | Data source |
+|---|---|---|
+| **Market** | Stocks and ETFs, crypto, commodities, indexes, forex. Search, live prices, logos. Then: price goes above/below, is above/below, moves ±X% in 15 min to 30 days, RSI, moving-average crosses. | Nasdaq (top 40 by market cap, search), crypto exchanges via ccxt, CBOE (US indexes), exchange perpetuals (gold, silver, oil, gas, copper), ECB rates (forex), Yahoo Finance when it answers |
+| **Company reports → Earnings** | The coming two weeks of reports, by day ("After the close"). When the company *publishes* its results, *beats* or *misses* the EPS estimate (optionally by at least X%), or *says that…* (read by your AI). | SEC EDGAR 8-K item 2.02 (the press release, exhibit 99.1, read the minute it is filed), Nasdaq calendar and EPS surprise |
+| **Company reports → Earnings call** | Someone on the call says that… (or any new call). | The Motley Fool transcripts, usually a few hours after the call, read by your AI |
+| **News → Article** | Bloomberg, Reuters, The Wall Street Journal, Financial Times, CNBC, AP: tick the outlets. An article counts when it has every keyword, plus optionally "and an AI must agree it says…". | Outlet RSS feeds and Google News (`site:` search, the only way for Reuters and AP), every 2 min |
+| **Social media → X post** | One or several accounts. "What the post has to say" (yes/no), or **any trade call** (coin, direction, entry, stop, targets; see *Following a trader*). Reposts and replies to others don't count. | X API or twitterapi.io (several accounts = one search per check on twitterapi.io) |
+| **Social media → Instagram post** | Same, for Instagram accounts. | Your Instagram session cookie, or an RSS bridge (Instagram shows posts only to signed-in visitors) |
+| **Social media → Telegram** | A public channel: statement or trade calls. | `t.me/s/<channel>`, no key |
+| **Prediction markets → Odds** | Polymarket **and Kalshi**: trending, economy, finance, tech, crypto, politics, world, sports, culture, plus search. When the chance of an outcome goes above/below X%. | Polymarket Gamma API, Kalshi public API |
+| **Other** | TradingView/script webhook (any call, keywords, or read as trade calls), any RSS/Atom feed, a date and time, and the full editor. | |
 
-**Actions** (what)
-- Long or short (leveraged) and buy or sell (spot). The amount is in dollars of margin or a % of the free balance.
-- Leverage, stop loss %, take profit % or take profit in steps (e.g. +5% closes 50%, +10% closes the rest), and trailing stop.
-- Follow the call: the coin and direction come from the post, the size and risk from you.
-- Close a position.
-- Send a notification (Slack, Discord, Teams, ntfy, Zapier/Make or any webhook).
+### Triggers: "When should it act?"
 
-Each action can use its own account, or the board's.
+- **Any time**: acts when its signals are true. With no signal, it acts once, as soon as the board starts.
+- **Only after** or **Only before** a date and time (or between two), in your time zone.
+- **On a schedule**: every N minutes, every hour (at minute M), every day, every weekday, every week (day and time), or every month (day and time; the 31st becomes the month's last day). It starts the next time the slot comes round after you press Start, then acts on every slot. With signals connected, it only acts when they are true. The card shows the next run.
+- On the card: fire **once** or **every time** (with a cooldown), **all** or **any** of several signals, stop after N times.
 
-Every block can be edited, duplicated and deleted. Drag a block's header to move it, and drag from a port to the next block to link them. Click a link to remove it.
+### Actions: "What should it do?"
+
+- **Buy & sell**: Buy or Sell, pick the asset (stocks, crypto, commodities, indexes, forex), cash amount. A sell can be in dollars, a % of the holding, or *everything held*.
+- **Long & short**: leveraged, with margin, leverage, stop, take profit, take profit in steps and trailing stop.
+- **Options**: buy a call or put on a stock, ETF, index or BTC/ETH.
+  - **Choosing the contract**: expiry in about N days, and a strike at the money, X% out or in the money, by delta, or fixed. The picker shows the contract today (strike, expiry, ask, delta, how many contracts the cash buys). The contract is chosen again when the action runs.
+  - **Exits**: take profit and stop on the premium. It is sold N days before expiry; if still held, paper settles at intrinsic value.
+  - **Platforms**: paper (CBOE 15-min delayed chains, Deribit for crypto), Alpaca (OCC symbols), Interactive Brokers (contract lookup), and ccxt option venues (Deribit, OKX, Bybit, Binance options).
+- **Close all**: everything this board opened, or everything on the account (Alpaca `DELETE /v2/positions`, each position on exchanges, OANDA, IBKR, paper). Filter: all, longs, shorts or options. Entries still waiting on the board are cancelled.
+- **More**: follow trade calls, send a notification (Slack, Discord, Teams, ntfy, any webhook), close one position.
+
+New blocks link themselves when there is only one obvious place for them (a trigger picks up the unlinked signals and actions; a signal or action goes to the only trigger). Otherwise, drag from a port.
 
 ## Safety
 
@@ -157,9 +182,9 @@ Put HTTPS in front of it (Cloudflare Tunnel, Caddy…). Sign-in attempts are thr
 ## Tests
 
 ```sh
-npm test                     # 72 unit/integration tests (AI adapters, SigV4 vectors, engine, trade calls, X/Telegram sources, brokers incl. BloFin, API, security)
+npm test                     # 89 unit/integration tests (AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
 npm run test:browser:setup   # once: Playwright + Chromium in test/browser
-npm run test:browser         # 19-step end-to-end test of the interface (incl. chat → follow board, a post → paper trade → his close)
+npm run test:browser         # 20-step end-to-end test of the interface (every picker tab, chat → follow board, a post → paper trade → his close)
 ```
 
 ## Layout
@@ -173,15 +198,20 @@ server/
   store.js        JSON database (atomic writes) + AES-GCM secret box
   ai/             one call for every provider, SigV4 signer
   brokers/        paper, ccxt, Alpaca, OANDA, IBKR
-  market/         prices and candles (ccxt public data, Yahoo Finance), RSI/SMA/EMA
-  signals/        price, move, indicator, X, Telegram, RSS, news, webhook, time; calls.js = trade-call reader; sources.js = X/Telegram/feeds
-public/           frontend (plain ES modules, no build step)
+  market/         prices and candles: sources.js tries Yahoo, Nasdaq, CBOE, exchange perpetuals and ECB rates in turn; RSI/SMA/EMA
+  catalog.js      what the pickers list: assets with prices, earnings calendar, SEC filings, call transcripts, Polymarket/Kalshi, option chains, logos
+  signals/        price, move, indicator, X, Telegram, Instagram, RSS, news outlets, earnings, earnings call, odds, webhook, time
+                  calls.js = trade-call reader; sources.js = X/Telegram/feeds; more.js = reports, outlets, Instagram, odds
+public/           frontend (plain ES modules, no build step); js/pickers.js = the + Signal / + Trigger / + Action pickers
 test/             node:test suites + Playwright UI test
 ```
 
 ## Not covered
 
 - Real orders were tested only against mocked exchanges and broker APIs, never against a live or testnet account. Check every new account on its testnet or demo first.
+- **Prices when Yahoo rate-limits:** some networks get a 429 from Yahoo Finance; it is then paused for 10 minutes and the other sources take over. Foreign indexes (DAX, CAC 40, FTSE, Nikkei, Hang Seng, Euro Stoxx) and some commodities (Brent, platinum, palladium, grains, softs) only come from Yahoo, so they show "—" during a pause.
+- **Instagram** needs a signed-in session: use a spare account. Instagram may challenge or limit accounts that are read by a program.
+- **Option data:** CBOE chains are 15 minutes delayed. Paper fills use that ask/bid. Real orders go to your broker at the market price.
 - Spot accounts can't short; use futures (ccxt), margin, Alpaca stocks, OANDA or IBKR.
 - Following calls depends on the AI reading posts correctly. Leverage amplifies every misreading, so start on paper and watch Plays for a while.
 - An updated stop on a position whose stop sits on the exchange is watched by Tradeboard; the exchange's first stop order stays until it fires or you cancel it.

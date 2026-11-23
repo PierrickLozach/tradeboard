@@ -42,12 +42,14 @@ const round = (n, d = 8) => Math.round(n * 10 ** d) / 10 ** d;
 
 // ------------------------------------------------------------------ paper
 export class PaperBroker {
-  constructor(account, { db, market, save }) {
+  constructor(account, { db, market, save, catalog }) {
     this.id = account.id;
     this.market = market;
+    this.catalog = catalog;
     this.save = save || (() => {});
     db.paper[account.id] ||= { cash: Number(account.config?.startBalance) || 10000, positions: [], realized: 0 };
     this.s = db.paper[account.id];
+    this.s.options ||= [];
     this.feeRate = 0.0005;
   }
   get live() { return false; }
@@ -57,7 +59,45 @@ export class PaperBroker {
       const px = await this.market.price(p.asset).then((x) => x.price).catch(() => p.entry);
       equity += p.margin + pnlOf(p, px);
     }
+    for (const o of this.s.options) {
+      const q = await this.catalog?.optionQuote(o.underlying, o.contract.id).catch(() => null);
+      equity += (q?.mid ?? o.premium) * o.qty * o.contract.multiplier;
+    }
     return { currency: 'USD', total: round(equity, 2), free: round(this.s.cash, 2) };
+  }
+  // options are bought at the ask and sold at the bid of the delayed quote, $0.65 per stock-option contract
+  optionFee(contract, qty, price) { return contract.multiplier === 100 ? 0.65 * qty : 0.0003 * qty * (contract.underlyingPrice || price); }
+  async openOption({ underlying, contract, qty }) {
+    const price = contract.ask > 0 ? contract.ask : contract.mark || contract.last;
+    if (!(price > 0)) throw new BrokerError(`No ask price for ${contract.id}`);
+    const cost = price * qty * contract.multiplier, fee = this.optionFee(contract, qty, price);
+    if (cost + fee > this.s.cash + 1e-9) throw new BrokerError(`Not enough paper cash: $${this.s.cash.toFixed(2)} free, $${(cost + fee).toFixed(2)} needed`);
+    this.s.cash -= cost + fee;
+    this.s.options.push({ id: 'po-' + Date.now().toString(36), underlying, contract, qty, premium: price, openedAt: Date.now() });
+    this.save();
+    return { orderId: 'paper-' + Date.now().toString(36), symbol: contract.id, qty, price, cost: round(cost + fee, 2), fee: round(fee, 2) };
+  }
+  async closeOption({ contract, qty, price: given }) {
+    const o = this.s.options.find((x) => x.contract.id === contract.id);
+    if (!o) throw new BrokerError(`No open paper option ${contract.id}`);
+    let price = given;
+    if (price == null) { const q = await this.catalog?.optionQuote(o.underlying, contract.id).catch(() => null); price = q ? (q.bid > 0 ? q.bid : q.mid) : 0; }
+    const n = Math.min(o.qty, qty ?? o.qty);
+    const fee = price > 0 ? this.optionFee(o.contract, n, price) : 0;
+    const proceeds = price * n * o.contract.multiplier - fee;
+    this.s.cash += Math.max(0, proceeds);
+    const pnl = proceeds - o.premium * n * o.contract.multiplier;
+    this.s.realized += pnl;
+    o.qty -= n;
+    if (o.qty <= 1e-9) this.s.options = this.s.options.filter((x) => x !== o);
+    this.save();
+    return { orderId: 'paper-' + Date.now().toString(36), symbol: contract.id, qty: n, price, pnl: round(pnl, 2) };
+  }
+  async closeAll() {
+    const out = [];
+    for (const p of [...this.s.positions]) out.push(await this.close({ asset: p.asset, side: p.side }));
+    for (const o of [...this.s.options]) out.push(await this.closeOption({ contract: o.contract }));
+    return out;
   }
   async open({ asset, side, usd, leverage = 1, spot }) {
     if (!(usd > 0)) throw new BrokerError('Amount must be above 0');
@@ -96,7 +136,7 @@ export class PaperBroker {
       return { symbol: p.asset.symbol, asset: p.asset, side: p.side, qty: round(p.qty), entry: p.entry, mark, leverage: round(p.leverage, 2), margin: round(p.margin, 2), pnl: round(pnlOf(p, mark), 2), liquidationPrice: liqPrice(p) };
     }));
   }
-  reset(balance = 10000) { this.s.cash = balance; this.s.positions = []; this.s.realized = 0; this.save(); }
+  reset(balance = 10000) { this.s.cash = balance; this.s.positions = []; this.s.options = []; this.s.realized = 0; this.save(); }
 }
 const pnlOf = (p, px) => (p.side === 'short' ? p.entry - px : px - p.entry) * p.qty;
 // price at which the loss eats the whole margin (simplified, no maintenance margin)
@@ -216,6 +256,33 @@ export class CcxtBroker {
     const o = await this.ex.createOrder(sm.symbol, 'market', 'sell', amount);
     return { orderId: o.id, symbol: sm.symbol, side: 'long', qty: amount, price: o.average || o.price };
   }
+  // option markets (Deribit, OKX, Bybit, Binance options): matched on base, expiry date, strike and type
+  async openOption({ underlying, contract, qty }) {
+    if (!this.ex.markets) await this.ex.loadMarkets();
+    const m = Object.values(this.ex.markets).find((x) => x.option && x.base === underlying.symbol && x.strike === contract.strike && x.optionType === contract.right && new Date(x.expiry).toISOString().slice(0, 10) === contract.expiry);
+    if (!m) throw new BrokerError(`${this.cfg.exchange} has no ${underlying.symbol} ${contract.expiry} ${contract.strike} ${contract.right} option`);
+    const amount = Number(this.ex.amountToPrecision(m.symbol, qty / (m.contractSize || 1)));
+    const o = await this.ex.createOrder(m.symbol, 'market', 'buy', amount);
+    return { orderId: o.id, symbol: m.symbol, qty: amount * (m.contractSize || 1), price: contract.ask, venueSymbol: m.symbol };
+  }
+  async closeOption({ contract, qty, venueSymbol }) {
+    if (!this.ex.markets) await this.ex.loadMarkets();
+    const sym = venueSymbol || Object.values(this.ex.markets).find((x) => x.option && x.strike === contract.strike && x.optionType === contract.right && new Date(x.expiry).toISOString().slice(0, 10) === contract.expiry)?.symbol;
+    if (!sym) throw new BrokerError('option market not found');
+    const o = await this.ex.createOrder(sym, 'market', 'sell', Number(this.ex.amountToPrecision(sym, qty / (this.ex.markets[sym].contractSize || 1))), undefined, { reduceOnly: true });
+    return { orderId: o.id, symbol: sym, qty, price: o.average || o.price || null };
+  }
+  async closeAll() {
+    const out = [];
+    for (const p of await this.positions()) {
+      try {
+        const m = this.ex.markets[p.symbol];
+        const o = await this.ex.createOrder(p.symbol, 'market', p.side === 'short' ? 'buy' : 'sell', Number(this.ex.amountToPrecision(p.symbol, p.qty / (m?.contractSize || 1))), undefined, { reduceOnly: true, ...(MARGIN_IN_PARAMS.includes(this.cfg.exchange) ? { marginMode: this.cfg.marginMode || 'isolated' } : {}) });
+        out.push({ symbol: p.symbol, qty: p.qty, orderId: o.id });
+      } catch (e) { out.push({ symbol: p.symbol, error: short(e) }); }
+    }
+    return out;
+  }
   async positions() {
     const out = [];
     if (this.ex.has.fetchPositions) {
@@ -283,6 +350,19 @@ export class AlpacaBroker {
     const j = need(await request(`${this.base}/v2/positions/${encodeURIComponent(this.sym(asset).replace('/', ''))}${q}`, { method: 'DELETE', headers: this.h, fetchImpl: this.f }), 'Alpaca close');
     return { orderId: j.id, symbol: this.sym(asset), qty: Number(j.qty), price: Number(j.filled_avg_price) || null };
   }
+  // US equity and ETF options (OCC symbols, e.g. AAPL261218C00350000)
+  async openOption({ contract, qty }) {
+    const j = need(await request(this.base + '/v2/orders', { method: 'POST', headers: this.h, body: { symbol: contract.id, qty: String(qty), side: 'buy', type: 'market', time_in_force: 'day' }, fetchImpl: this.f }), 'Alpaca option order');
+    return { orderId: j.id, symbol: contract.id, qty, price: Number(j.filled_avg_price) || contract.ask };
+  }
+  async closeOption({ contract, qty }) {
+    const j = need(await request(this.base + '/v2/orders', { method: 'POST', headers: this.h, body: { symbol: contract.id, qty: String(qty), side: 'sell', type: 'market', time_in_force: 'day' }, fetchImpl: this.f }), 'Alpaca option order');
+    return { orderId: j.id, symbol: contract.id, qty, price: Number(j.filled_avg_price) || null };
+  }
+  async closeAll() {
+    const j = need(await request(this.base + '/v2/positions?cancel_orders=true', { method: 'DELETE', headers: this.h, fetchImpl: this.f }), 'Alpaca close all');
+    return (Array.isArray(j) ? j : []).map((x) => ({ symbol: x.symbol, status: x.status }));
+  }
   async positions() {
     const j = need(await request(this.base + '/v2/positions', { headers: this.h, fetchImpl: this.f }), 'Alpaca positions');
     return j.map((p) => ({ symbol: p.symbol, side: p.side, qty: Math.abs(Number(p.qty)), entry: Number(p.avg_entry_price), mark: Number(p.current_price), pnl: Number(p.unrealized_pl) }));
@@ -334,6 +414,16 @@ export class OandaBroker {
     const j = need(await request(`${this.base}/v3/accounts/${this.acc}/positions/${instr}/close`, { method: 'PUT', headers: this.h, body, fetchImpl: this.f }), 'OANDA close');
     const t = j.longOrderFillTransaction || j.shortOrderFillTransaction || {};
     return { orderId: t.id, symbol: instr, side, qty: Math.abs(Number(t.units || 0)), price: Number(t.price) || null, pnl: Number(t.pl) || null };
+  }
+  async openOption() { throw new BrokerError('OANDA does not trade options'); }
+  async closeAll() {
+    const out = [];
+    for (const p of await this.positions()) {
+      const body = p.side === 'short' ? { shortUnits: 'ALL' } : { longUnits: 'ALL' };
+      const r = await request(`${this.base}/v3/accounts/${this.acc}/positions/${p.symbol}/close`, { method: 'PUT', headers: this.h, body, fetchImpl: this.f });
+      out.push({ symbol: p.symbol, ok: r.ok });
+    }
+    return out;
   }
   async positions() {
     const j = need(await request(`${this.base}/v3/accounts/${this.acc}/openPositions`, { headers: this.h, fetchImpl: this.f }), 'OANDA positions');
@@ -392,6 +482,28 @@ export class IbkrBroker {
     const o = await this.#place([{ acctId: this.acc, conid, orderType: 'MKT', side: pos.side === 'short' ? 'BUY' : 'SELL', quantity: Math.floor(q), tif: 'DAY' }]);
     void side;
     return { orderId: o?.order_id, symbol: asset.symbol, side: pos.side, qty: q, price: pos.mark };
+  }
+  async openOption({ underlying, contract, qty }) {
+    const und = await this.conid(underlying);
+    const month = new Date(contract.expiry + 'T12:00:00Z').toLocaleString('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' }).replace(' ', '').toUpperCase();
+    const info = need(await this.r(`/iserver/secdef/info?conid=${und}&sectype=OPT&month=${month}&strike=${contract.strike}&right=${contract.right === 'call' ? 'C' : 'P'}`), 'IBKR option lookup');
+    const hit = (Array.isArray(info) ? info : []).find((x) => String(x.maturityDate) === contract.expiry.replace(/-/g, '')) || (Array.isArray(info) ? info[0] : null);
+    if (!hit?.conid) throw new BrokerError(`IBKR has no ${contract.id} option`);
+    const o = await this.#place([{ acctId: this.acc, conid: Number(hit.conid), orderType: 'MKT', side: 'BUY', quantity: qty, tif: 'DAY' }]);
+    return { orderId: o?.order_id, symbol: contract.id, qty, price: contract.ask, venueConid: Number(hit.conid) };
+  }
+  async closeOption({ qty, venueConid }) {
+    if (!venueConid) throw new BrokerError('IBKR option contract id missing');
+    const o = await this.#place([{ acctId: this.acc, conid: venueConid, orderType: 'MKT', side: 'SELL', quantity: qty, tif: 'DAY' }]);
+    return { orderId: o?.order_id, qty };
+  }
+  async closeAll() {
+    const out = [];
+    for (const p of await this.positions()) {
+      const o = await this.#place([{ acctId: this.acc, conid: p.conid, orderType: 'MKT', side: p.side === 'short' ? 'BUY' : 'SELL', quantity: p.qty, tif: 'DAY' }]).catch((e) => ({ error: e.message }));
+      out.push({ symbol: p.symbol, ...o });
+    }
+    return out;
   }
   async positions() {
     const j = need(await this.r(`/portfolio/${this.acc}/positions/0`), 'IBKR positions');

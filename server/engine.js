@@ -8,13 +8,14 @@ import { makeBroker, BrokerError } from './brokers/index.js';
 import { resolveAsset } from './market/index.js';
 import { complete, parseJson } from './ai/index.js';
 import { uid } from './store.js';
+import { normalizeSchedule } from './board.js';
 
 export const PAPER_ACCOUNT = { id: 'paper', name: 'Paper trading', platform: 'paper', config: { startBalance: 10000 } };
 const HOLD_MS = 60 * 60 * 1000; // a matching post counts as "true" for an hour when combined with other signals
 
 export class Engine {
-  constructor({ store, box, market, emit = () => {}, fetchImpl = fetch, now = () => Date.now() }) {
-    this.store = store; this.box = box; this.market = market; this.emit = emit; this.fetch = fetchImpl; this.now = now;
+  constructor({ store, box, market, catalog = null, emit = () => {}, fetchImpl = fetch, now = () => Date.now() }) {
+    this.store = store; this.box = box; this.market = market; this.catalog = catalog; this.emit = emit; this.fetch = fetchImpl; this.now = now;
     this.brokers = new Map(); this.verdicts = new Map(); this.busy = new Set(); this.timer = null; this.lastSync = 0;
   }
   get db() { return this.store.data; }
@@ -53,7 +54,7 @@ export class Engine {
     const key = a.id + ':' + (a.updatedAt || 0);
     if (!this.brokers.has(key)) {
       const full = { ...a, secrets: this.box.open(a.secrets) || {} };
-      this.brokers.set(key, makeBroker(full, { db: this.db, market: this.market, save: () => this.store.save(), fetchImpl: this.fetch }));
+      this.brokers.set(key, makeBroker(full, { db: this.db, market: this.market, catalog: this.catalog, save: () => this.store.save(), fetchImpl: this.fetch }));
     }
     return this.brokers.get(key);
   }
@@ -92,7 +93,8 @@ export class Engine {
     return { source: this.settings.xSource || null, bearerToken: sec.bearerToken, twitterapiKey: sec.twitterapiKey, rssTemplate: this.settings.xRssTemplate };
   }
   signalCtx() {
-    return { market: this.market, fetch: this.fetch, judge: (s, i) => this.judge(s, i), extract: (i, c) => this.extract(i, c), x: this.xSource(), now: this.now() };
+    const ig = this.box.open(this.settings.secrets?.instagram) || {};
+    return { market: this.market, catalog: this.catalog, fetch: this.fetch, judge: (s, i) => this.judge(s, i), extract: (i, c) => this.extract(i, c), x: this.xSource(), instagram: { sessionId: ig.sessionId, rssTemplate: this.settings.instagramRssTemplate }, now: this.now() };
   }
 
   // ----------------------------------------------------------- one board
@@ -156,9 +158,11 @@ export class Engine {
     const anyEvent = inputs.some((r) => r.event);
     let fire = false;
     if (c.mode === 'schedule') {
-      const due = scheduleDue(c.schedule, st.lastSlot || 0, now);
+      // starts with the next slot after the board was switched on
+      if (!st.armedAt) st.armedAt = now;
+      const due = scheduleDue(c.schedule, Math.max(st.lastSlot || 0, st.armedAt), now);
       if (due) { st.lastSlot = now; fire = cond; }
-    } else if (!inputs.length) fire = !!c.from; // "Add a time" with no signal: fires once the time is reached
+    } else if (!inputs.length) fire = true; // no signal: acts once, as soon as its time window allows
     else if (c.mode === 'once') fire = cond;
     else if (inputs.some((r) => r.calls?.length)) fire = cond; // each new trade call is its own instruction: no cooldown
     else fire = cond && (anyEvent || !st.lastCond) && (!st.lastFired || now - st.lastFired >= (c.cooldownMinutes ?? 60) * 60000);
@@ -185,6 +189,8 @@ export class Engine {
         return { id: a.id, ok: true };
       }
       if (c.kind === 'follow') return await this.followCall(board, a, call, evidence);
+      if (c.kind === 'close_all') return await this.closeAll(board, a);
+      if (c.kind === 'option') return await this.openOptionAction(board, a);
       const accountId = c.accountId || board.accountId || 'paper';
       const acct = this.account(accountId);
       const broker = this.broker(accountId);
@@ -197,15 +203,23 @@ export class Engine {
         for (const p of open) await this.closePosition(p, 'Close action', c.fraction / 100);
         return { id: a.id, ok: true };
       }
-      const usd = await this.amountUsd(broker, c.amount);
       if (c.side === 'sell') {
-        this.guardLive(live, usd, 1);
         const { price } = await this.market.price(asset);
-        const f = await broker.close({ asset, side: 'long', qty: usd / price });
+        const held = this.db.positions.filter((p) => p.status === 'open' && p.kind !== 'option' && p.side === 'long' && p.accountId === accountId && p.asset.symbol === asset.symbol);
+        const heldQty = held.reduce((q, p) => q + p.qty, 0);
+        // "all" sells everything; a % sells that share of what this account holds; dollars sell that much
+        const qty = c.amount.type === 'all' ? undefined : c.amount.type === 'pct' ? (heldQty * c.amount.value) / 100 : c.amount.value / price;
+        this.guardLive(live, qty ? qty * price : heldQty * price, 1);
+        if (qty === undefined && held.length) { for (const p of held) await this.closePosition(p, 'Sell action', 1); st.result = `Sold all ${asset.symbol}`; return { id: a.id, ok: true }; }
+        const f = await broker.close({ asset, side: 'long', qty });
+        // keep the board's own records in step with what was sold
+        let left = f.qty || 0;
+        for (const p of held) { if (left <= 0) break; const q = Math.min(p.qty, left); left -= q; p.qty -= q; if (p.qty <= p.initialQty * 1e-6) { p.status = 'closed'; p.closedAt = this.now(); p.exitPrice = f.price || price; p.closeReason = 'Sold'; p.pnl = (p.realized || 0) + (p.exitPrice - p.entry) * q; } }
         st.result = `Sold ${fmtQty(f.qty)} ${asset.symbol}`;
         this.log(board, 'order', a.title, `${st.result} at ${f.price ?? price}`, { nodeId: a.id, fill: f, live });
         return { id: a.id, ok: true, fill: f };
       }
+      const usd = await this.amountUsd(broker, c.amount);
       const side = c.side === 'short' ? 'short' : 'long';
       const spot = c.side === 'buy';
       const pos = await this.openPosition(board, a, { accountId, asset, side, spot, usd, leverage: spot ? 1 : c.leverage, stopLossPct: c.stopLossPct, takeProfitPct: c.takeProfitSteps?.length ? null : c.takeProfitPct, tpPctSteps: c.takeProfitSteps, trailingStopPct: c.trailingStopPct });
@@ -372,6 +386,82 @@ export class Engine {
     if ((this.db.pending || []).length > 500) this.db.pending = this.db.pending.filter((w) => w.status === 'waiting' || this.now() - w.createdAt < 7 * 864e5);
   }
 
+  // ----------------------------------------------------------- options
+  async openOptionAction(board, a) {
+    const c = a.config;
+    if (!this.catalog) throw new Error('option data unavailable');
+    const accountId = c.accountId || board.accountId || 'paper';
+    const acct = this.account(accountId);
+    const broker = this.broker(accountId);
+    if (!broker.openOption) throw new BrokerError(`${acct.name} does not trade options`);
+    const underlying = resolveAsset(c.asset, c.market);
+    const contract = await this.catalog.pickOption(underlying, { right: c.right, expiryDays: c.expiryDays, expiry: c.expiry, strikeMode: c.strikeMode, strikeValue: c.strikeValue });
+    const price = contract.ask > 0 ? contract.ask : contract.mark || contract.last;
+    if (!(price > 0)) throw new Skipped(`${contract.id} has no ask price right now (market closed?)`);
+    const per = price * contract.multiplier;
+    const step = contract.multiplier === 100 ? 1 : 0.1;
+    let qty = c.amount.type === 'contracts' ? c.amount.value : Math.floor((c.amount.value / per) / step) * step;
+    qty = Math.round(qty * 10) / 10;
+    if (!(qty > 0)) throw new Skipped(`$${c.amount.value} is less than one contract of ${contract.id} ($${per.toFixed(2)})`);
+    this.guardLive(broker.live, qty * per, 1);
+    const f = await broker.openOption({ underlying, contract, qty });
+    const entry = f.price || price;
+    const pos = {
+      id: uid('p_'), kind: 'option', boardId: board.id, actionId: a.id, accountId, platform: acct.platform, live: broker.live, asset: underlying, side: 'long', right: contract.right,
+      contract: { id: contract.id, expiry: contract.expiry, strike: contract.strike, right: contract.right, multiplier: contract.multiplier }, venue: { symbol: f.venueSymbol, conid: f.venueConid },
+      qty: f.qty || qty, initialQty: f.qty || qty, entry, margin: round2(entry * (f.qty || qty) * contract.multiplier), leverage: 1, best: entry,
+      stopLossPrice: c.stopLossPct ? entry * (1 - c.stopLossPct / 100) : null, takeProfitPrice: c.takeProfitPct ? entry * (1 + c.takeProfitPct / 100) : null, tpSteps: [],
+      closeDaysBeforeExpiry: c.closeDaysBeforeExpiry ?? 1, status: 'open', openedAt: this.now(), orderId: f.orderId
+    };
+    this.db.positions.push(pos);
+    a.state.result = `Bought ${pos.qty} × ${optionLabel(pos)} at ${fmtPx(entry)}`;
+    this.log(board, 'order', a.title, `${broker.live ? '' : '[paper] '}${a.state.result} · $${pos.margin} premium${pos.stopLossPrice ? ` · stop ${fmtPx(pos.stopLossPrice)}` : ''}${pos.takeProfitPrice ? ` · target ${fmtPx(pos.takeProfitPrice)}` : ''} · ${underlying.symbol} at ${fmtPx(contract.underlyingPrice)} (${contract.source})`, { nodeId: a.id, live: broker.live, positionId: pos.id });
+    this.store.save();
+    return { id: a.id, ok: true, position: pos.id };
+  }
+
+  async monitorOption(p) {
+    const now = this.now();
+    const expiryAt = Date.parse(p.contract.expiry + 'T21:00:00Z');
+    const q = await this.catalog?.optionQuote(p.asset, p.contract.id).catch(() => null);
+    if (!q && now > expiryAt) {
+      // expired: settles at intrinsic value
+      const u = await this.market.price(p.asset).then((x) => x.price).catch(() => null);
+      if (u == null) return;
+      const intrinsic = Math.max(0, p.contract.right === 'call' ? u - p.contract.strike : p.contract.strike - u);
+      return this.closePosition(p, intrinsic > 0 ? 'Expired in the money' : 'Expired worthless', 1, intrinsic);
+    }
+    if (!q) return;
+    p.mark = q.mid; p.underlyingPrice = q.underlyingPrice;
+    p.unrealized = (q.mid - p.entry) * p.qty * p.contract.multiplier;
+    if (q.mid > p.best) p.best = q.mid;
+    if (p.stopLossPrice && q.mid <= p.stopLossPrice) return this.closePosition(p, 'Stop loss (premium)', 1);
+    if (p.takeProfitPrice && q.mid >= p.takeProfitPrice) return this.closePosition(p, 'Take profit (premium)', 1);
+    if (p.closeDaysBeforeExpiry > 0 && expiryAt - now <= p.closeDaysBeforeExpiry * 864e5) return this.closePosition(p, `Closed ${p.closeDaysBeforeExpiry} day(s) before expiry`, 1);
+  }
+
+  // ----------------------------------------------------------- close all
+  async closeAll(board, a) {
+    const c = a.config;
+    const accountId = c.accountId || board.accountId || 'paper';
+    const broker = this.broker(accountId);
+    if (broker.live && !this.settings.liveTrading) throw new Blocked('Live trading is off (Settings → Safety). Nothing was closed.');
+    const pick = (p) => p.status === 'open' && (c.scope === 'account' ? p.accountId === accountId : p.boardId === board.id) && (c.filter === 'all' || (c.filter === 'options' ? p.kind === 'option' : p.kind !== 'option' && p.side === c.filter));
+    const list = this.db.positions.filter(pick);
+    for (const p of list) await this.closePosition(p, 'Close all', 1);
+    let extra = [];
+    if (c.scope === 'account' && c.filter === 'all' && broker.closeAll) {
+      extra = await broker.closeAll().catch((e) => [{ error: e.message }]);
+      for (const p of this.db.positions.filter((x) => x.status === 'open' && x.accountId === accountId)) { p.status = 'closed'; p.closedAt = this.now(); p.closeReason = 'Close all (account)'; }
+    }
+    for (const w of (this.db.pending || []).filter((x) => x.status === 'waiting' && x.boardId === board.id)) { w.status = 'cancelled'; w.reason = 'close all'; }
+    const n = list.length + extra.filter((x) => !x.error).length;
+    a.state.result = n ? `Closed ${n} position${n > 1 ? 's' : ''}` : 'Nothing was open';
+    this.log(board, 'close', a.title, `${a.state.result}${c.scope === 'account' ? ' on the whole account' : ' opened by this board'}${extra.some((x) => x.error) ? ` (some failed: ${extra.filter((x) => x.error).map((x) => x.error).join('; ')})` : ''}`, { nodeId: a.id });
+    this.store.save();
+    return { id: a.id, ok: true, closed: n };
+  }
+
   lossToday() {
     const start = new Date(this.now()); start.setHours(0, 0, 0, 0);
     const pnl = this.db.positions.filter((p) => p.live && p.closedAt >= start.getTime()).reduce((s, p) => s + (p.pnl || 0), 0);
@@ -383,6 +473,7 @@ export class Engine {
     await this.checkPending();
     const open = this.db.positions.filter((p) => p.status === 'open');
     for (const p of open) {
+      if (p.kind === 'option') { await this.monitorOption(p).catch(() => {}); continue; }
       let price;
       try { price = (await this.market.price(p.asset)).price; } catch { continue; }
       p.mark = price;
@@ -419,8 +510,24 @@ export class Engine {
     }
   }
 
-  async closePosition(p, reason, fraction = 1) {
+  async closePosition(p, reason, fraction = 1, settlePrice) {
     const board = this.db.boards.find((b) => b.id === p.boardId);
+    if (p.kind === 'option') {
+      try {
+        const qty = fraction >= 0.999 ? p.qty : Math.round(p.qty * fraction * 10) / 10;
+        const f = await this.broker(p.accountId).closeOption({ contract: p.contract, qty, price: settlePrice, venueSymbol: p.venue?.symbol, venueConid: p.venue?.conid });
+        const exit = f.price ?? settlePrice ?? p.mark ?? 0;
+        const pnl = f.pnl ?? (exit - p.entry) * qty * p.contract.multiplier;
+        p.qty -= qty; p.realized = (p.realized || 0) + pnl;
+        if (p.qty <= 1e-9) { p.status = 'closed'; p.closedAt = this.now(); p.exitPrice = exit; p.pnl = p.realized; p.closeReason = reason; }
+        if (board) this.log(board, 'close', reason, `${p.platform === 'paper' ? '[paper] ' : ''}Sold ${qty} × ${optionLabel(p)} at ${fmtPx(exit)} · ${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)}`, { positionId: p.id, nodeId: p.actionId, pnl });
+      } catch (e) {
+        if (/No open/.test(e.message)) { p.status = 'closed'; p.closedAt = this.now(); p.closeReason = 'Already closed'; }
+        if (board && p.lastError !== e.message) { p.lastError = e.message; this.log(board, 'error', reason, e.message, { positionId: p.id }); }
+      }
+      this.store.save();
+      return;
+    }
     try {
       const qty = fraction >= 0.999 ? p.qty : p.qty * fraction;
       const f = await this.broker(p.accountId).close({ asset: p.asset, side: p.side, qty });
@@ -460,15 +567,40 @@ export function entryReady(call, side, price, chasePct = 2) {
 }
 const entryWord = (call, side) => (call.condition === 'above' ? `to go above ${fmtPx(call.entry)}` : call.condition === 'below' ? `to go below ${fmtPx(call.entry)}` : side === 'long' ? `to come back near ${fmtPx(call.entry)}` : `to come back near ${fmtPx(call.entry)}`);
 const fmtPx = (n) => (n >= 1000 ? '$' + n.toLocaleString('en-US', { maximumFractionDigits: 2 }) : n >= 1 ? '$' + n.toFixed(2) : '$' + n.toPrecision(4));
+const round2 = (n) => Math.round(n * 100) / 100;
+export const optionLabel = (p) => `${p.asset.symbol} ${p.contract.strike} ${p.contract.right} ${new Date(p.contract.expiry + 'T12:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit', timeZone: 'UTC' })}`;
 const fmtQty = (n) => (n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4) : n.toPrecision(4));
 
 // Is a schedule slot due since the last one?
-export function scheduleDue(s = {}, last, now) {
-  if (s.everyMinutes) return !last || now - last >= s.everyMinutes * 60000 - 1000;
+export function scheduleDue(raw = {}, last, now) {
+  const s = normalizeSchedule(raw);
+  if (s.freq === 'minutes') return !last || now - last >= s.every * 60000 - 1000;
+  const slot = lastSlot(s, now);
+  const grace = s.freq === 'hourly' ? 30 * 60000 : 6 * 3600000;
+  return slot != null && slot > (last || 0) && now - slot < grace;
+}
+// the most recent scheduled moment at or before now (local time)
+export function lastSlot(s, now) {
+  const d = new Date(now);
+  if (s.freq === 'hourly') { d.setMinutes(s.minute || 0, 0, 0); if (d.getTime() > now) d.setHours(d.getHours() - 1); return d.getTime(); }
   const [h, m] = String(s.time || '09:00').split(':').map(Number);
-  const slot = new Date(now); slot.setHours(h, m, 0, 0);
-  if (slot.getTime() > now) slot.setDate(slot.getDate() - 1);
-  const days = s.days?.length ? s.days : [0, 1, 2, 3, 4, 5, 6];
-  if (!days.includes(slot.getDay())) return false;
-  return slot.getTime() > (last || 0) && now - slot.getTime() < 6 * 3600000;
+  d.setHours(h, m, 0, 0);
+  if (d.getTime() > now) d.setDate(d.getDate() - 1);
+  for (let i = 0; i < 62; i++) {
+    const day = d.getDay();
+    const dim = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    const ok = s.freq === 'daily' ? !s.days || s.days.includes(day) : s.freq === 'weekdays' ? day >= 1 && day <= 5 : s.freq === 'weekly' ? day === s.weekday : s.freq === 'monthly' ? d.getDate() === Math.min(s.monthday, dim) : false;
+    if (ok) return d.getTime();
+    d.setDate(d.getDate() - 1);
+  }
+  return null;
+}
+export function nextSlot(raw, now) {
+  const s = normalizeSchedule(raw);
+  if (s.freq === 'minutes') return now + s.every * 60000;
+  for (let t = now + 60000; t < now + 63 * 864e5; t += s.freq === 'hourly' ? 60000 : 3600000) {
+    const ls = lastSlot(s, t);
+    if (ls > now) return ls;
+  }
+  return null;
 }

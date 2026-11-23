@@ -45,6 +45,20 @@ let btc = 61520.5;
 tb.market.price = async (a) => ({ price: a.symbol === 'BTC' ? btc : 2000, change24h: -4.33 });
 tb.market.candles = async () => Array.from({ length: 168 }, (_, i) => ({ t: Date.now() - (168 - i) * 36e5, c: 64000 - i * 15 + Math.sin(i / 4) * 600 }));
 tb.store.data.settings.tickSeconds = 5;
+const C = tb.catalog;
+C.assets = async (cat, q) => ({
+  stocks: [{ symbol: 'AAPL', name: 'Apple', market: 'stock', price: 347.29 }, { symbol: 'NVDA', name: 'NVIDIA', market: 'stock', price: 137.22 }],
+  crypto: [{ symbol: 'BTC', name: 'Bitcoin', market: 'crypto', price: 61520.5 }, { symbol: 'ETH', name: 'Ethereum', market: 'crypto', price: 2000 }],
+  commodities: [{ symbol: 'GC=F', name: 'Gold', market: 'commodity', price: 3622.6 }],
+  indexes: [{ symbol: '^GSPC', name: 'S&P 500', market: 'index', price: 6910.39 }],
+  forex: [{ symbol: 'EUR/USD', name: 'Euro / US dollar', market: 'forex', price: 1.099 }]
+}[cat] || []).filter((r) => !q || r.symbol.includes(q.toUpperCase()) || r.name.toLowerCase().includes(q.toLowerCase()));
+C.earningsCalendar = async () => [{ date: '2026-11-23', symbol: 'HPE', name: 'Hewlett Packard Enterprise', time: 'After the close', epsForecast: 1.18 }, { date: '2026-11-24', symbol: 'ZM', name: 'Zoom Communications', time: 'After the close', epsForecast: 1.5 }];
+C.odds = async ({ venue }) => [{ venue, event: 'Fed Decision in December?', markets: [{ venue, id: venue === 'kalshi' ? 'KXFED-26DEC-T2.75' : '3215005', question: 'Will the Fed cut rates by 50+ bps in December?', label: '50+ bps decrease', outcomes: ['Yes', 'No'], prices: [0.12, 0.88], chance: 0.12 }] }];
+C.oddsNow = async () => ({ chance: 0.12, closed: false });
+C.optionChain = async () => ({ underlyingPrice: 345, source: 'test chain', contracts: [{ id: 'AAPL261224C00360000', expiry: '2026-12-24', right: 'call', strike: 360, bid: 5.3, ask: 5.5, delta: 0.31, multiplier: 100 }, { id: 'AAPL261224P00330000', expiry: '2026-12-24', right: 'put', strike: 330, bid: 4, ask: 4.2, delta: -0.28, multiplier: 100 }] });
+C.nextEarnings = async () => null; C.earningsFilings = async () => []; C.transcripts = async () => [];
+C.logo = async () => null;
 const srv = tb.app.listen(0, '127.0.0.1');
 await new Promise((r) => srv.once('listening', r));
 const base = `http://127.0.0.1:${srv.address().port}`;
@@ -155,32 +169,54 @@ try {
   await page.keyboard.press('Escape');
   ok('settings: twitterapi.io key saved (X connected); BloFin form asks key, secret, passphrase with its own help');
 
-  // ---- manual board: + Signal / + Trigger / + Action
+  // ---- manual board through the pickers
   await page.click('[data-act=new-board]');
   await page.waitForSelector('.example');
   await page.click('[data-act=add][data-type=signal]');
-  await page.selectOption('[name=kind]', 'price');
-  await page.fill('[name=asset]', 'BTC');
-  await page.selectOption('[name=op]', 'below');
-  await page.fill('[name=value]', '70000');
-  await page.click('[data-m=save]');
-  await page.waitForSelector('.node.signal');
-  await page.click('[data-act=add][data-type=trigger]');
-  await page.click('[data-m=save]');
-  await page.waitForSelector('.node.trigger');
+  await page.waitForSelector('.picker:has-text("What should it watch?")');
+  for (const tab of ['Market', 'Company reports', 'News', 'Social media', 'Prediction markets']) assert.ok(await page.isVisible(`.pk-tabs button:has-text("${tab}")`), tab);
+  await page.waitForSelector('.pk-row:has-text("AAPL")');
+  assert.ok(await page.isVisible('.pk-row:has-text("$347.29")'));
+  await page.click('.pk-subtabs [data-cat=crypto]');
+  await page.click('.pk-row:has-text("BTC")');
+  await page.selectOption('.pk-cond [name=op]', 'below');
+  await page.fill('.pk-cond [name=value]', '70000');
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.signal:has-text("BTC price is below 70,000")');
   await page.click('[data-act=add][data-type=action]');
-  await page.selectOption('[name=side]', 'long');
-  await page.fill('[name=leverage]', '3');
-  await page.fill('[name=amount]', '100');
-  await page.fill('[name=stopLossPct]', '4');
+  await page.click('.pk-tabs button:has-text("Long & short")');
+  await page.waitForSelector('.pk-row:has-text("BTC")');
+  await page.click('.pk-row:has-text("BTC")');
+  await page.fill('.pk-body [name=cash]', '100');
+  await page.locator('.pk-body [name=lev]').fill('3');
+  await page.fill('.pk-body [name=stop]', '4');
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.action:has-text("Long")');
+  await page.click('[data-act=add][data-type=trigger]');
+  await page.waitForSelector('.picker:has-text("When should it act?")');
+  for (const w of ['Any time', 'Only after', 'Only before', 'On a schedule']) assert.ok(await page.isVisible(`.pk-pill:has-text("${w}")`));
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.trigger');
+  await page.waitForFunction(() => document.querySelectorAll('#edges path.hit').length === 2);
+  // take profit in steps through the pencil editor
+  await page.click('.node.action [data-act=edit-node]');
   await page.click('[data-add-step]');
   await page.fill('[name=sp]', '5'); await page.fill('[name=ss]', '50');
   await page.click('[data-add-step]');
   await page.locator('[name=sp]').nth(1).fill('10'); await page.locator('[name=ss]').nth(1).fill('50');
   await page.click('[data-m=save]');
-  await page.waitForSelector('.node.action');
   await page.click('[data-act=zoom-fit]');
-  ok('blocks added with + Signal, + Trigger, + Action');
+  {
+    const bid0 = new URL(page.url()).pathname.split('/').pop();
+    const b0 = await api('/api/boards/' + bid0);
+    const act0 = b0.nodes.find((n) => n.type === 'action').config;
+    assert.equal(act0.leverage, 3); assert.equal(act0.stopLossPct, 4); assert.equal(act0.side, 'long');
+    // remove the automatic links to test drawing them by hand
+    for (const e of b0.edges) await api(`/api/boards/${bid0}/edges/${e.id}`, { method: 'DELETE' });
+    await page.reload();
+    await page.waitForSelector('.node.trigger');
+  }
+  ok('pickers: Market → BTC below 70,000; Long & short → BTC 3× stop 4%; Any time trigger links both automatically');
 
   // ---- connect by dragging ports
   const drag = async (fromSel, toSel) => {
@@ -297,6 +333,110 @@ try {
   assert.equal(fp.status, 'closed');
   await page.waitForSelector('.play.close:has-text("He closed")');
   ok('a post with a call opens the paper trade with his stop and targets; his "closing" post closes it; Plays shows the post');
+
+  // ---- every picker tab on a fresh board
+  await page.goto(base);
+  await page.click('[data-act=new-board]');
+  await page.waitForSelector('.example');
+  const addSig = async (tab) => { await page.click('[data-act=add][data-type=signal]'); await page.click(`.pk-tabs button:has-text("${tab}")`); };
+  await addSig('Company reports');
+  await page.waitForSelector('.pk-row:has-text("HPE")');
+  assert.ok(await page.isVisible('.pk-day:has-text("Monday")'));
+  await page.click('.pk-row:has-text("HPE")');
+  await page.selectOption('.pk-cond [name=cond]', 'beat');
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.signal:has-text("HPE beats the EPS estimate")');
+  await addSig('Company reports');
+  await page.click('.pk-pill:has-text("Earnings call")');
+  await page.waitForSelector('.pk-row:has-text("ZM")');
+  await page.click('.pk-row:has-text("ZM")');
+  await page.fill('.pk-cond [name=st]', 'AI products are growing faster than expected');
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.signal:has-text("earnings call")');
+  await addSig('News');
+  assert.ok(await page.isVisible('.pk-outlets:has-text("Bloomberg")') && await page.isVisible('.pk-outlets:has-text("Reuters")'));
+  await page.uncheck('[name=o_cnbc]');
+  await page.fill('.pk-body [name=kw]', 'Jensen Huang, steps down');
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.signal:has-text("“Jensen Huang” + “steps down”")');
+  await addSig('Social media');
+  await page.fill('.pk-body [name=acc]', 'DegenerateNews, unusual_whales');
+  await page.fill('.pk-body [name=st]', 'Jensen Huang is confirmed back as NVIDIA\'s CEO');
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.signal:has-text("@DegenerateNews, @unusual_whales")');
+  await addSig('Prediction markets');
+  await page.waitForSelector('.pk-row:has-text("50+ bps decrease")');
+  await page.click('.pk-pill:has-text("Kalshi")');
+  await page.waitForSelector('.pk-row:has-text("50+ bps decrease")');
+  await page.click('.pk-row:has-text("50+ bps decrease")');
+  await page.fill('.pk-cond [name=pct]', '30');
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.signal:has-text("Kalshi")');
+  // schedule trigger (all five signals link to it)
+  await page.click('[data-act=add][data-type=trigger]');
+  await page.click('.pk-pill:has-text("On a schedule")');
+  await page.selectOption('.pk-body [name=freq]', 'weekly');
+  await page.selectOption('.pk-body [name=weekday]', '1');
+  await page.fill('.pk-body [name=time]', '09:00');
+  assert.ok(await page.isVisible('.pk-hint:has-text("starting the next time this comes round after you press Start")'));
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.trigger:has-text("Acts every Monday at 09:00")');
+  await page.waitForSelector('.node.trigger .result:has-text("Next:")');
+  // options and close all (link to the only trigger)
+  await page.click('[data-act=add][data-type=action]');
+  await page.click('.pk-tabs button:has-text("Options")');
+  await page.waitForSelector('.pk-row:has-text("AAPL")');
+  await page.click('.pk-row:has-text("AAPL")');
+  await page.selectOption('.pk-body [name=strike]', 'otm:5');
+  await page.fill('.pk-body [name=cash]', '1200');
+  await page.waitForSelector('[data-prev]:has-text("AAPL 360 call")');
+  assert.ok(await page.isVisible('[data-prev]:has-text("2 contracts")'));
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.action:has-text("AAPL call")');
+  await page.click('[data-act=add][data-type=action]');
+  await page.click('.pk-tabs button:has-text("Close all")');
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.action:has-text("Close all")');
+  await page.click('[data-act=add][data-type=action]');
+  await page.click('.pk-tabs button:has-text("Buy & sell")');
+  await page.click('.pk-pill:has-text("Sell")');
+  await page.click('.pk-subtabs [data-cat=commodities]');
+  await page.click('.pk-row:has-text("Gold")');
+  await page.check('.pk-body [name=all]');
+  await page.click('.pk-add');
+  await page.waitForSelector('.node.action:has-text("Everything held")');
+  {
+    const bid2 = new URL(page.url()).pathname.split('/').pop();
+    const b2 = await api('/api/boards/' + bid2);
+    const kinds = b2.nodes.map((n) => n.type === 'signal' ? n.config.kind : n.type === 'action' ? n.config.kind : 'trigger').sort();
+    assert.deepEqual(kinds, ['close_all', 'earnings', 'earnings_call', 'news', 'odds', 'option', 'trade', 'trigger', 'x']);
+    const t = b2.nodes.find((n) => n.type === 'trigger');
+    assert.deepEqual(t.config.schedule, { freq: 'weekly', weekday: 1, time: '09:00' });
+    assert.equal(b2.edges.length, 8, '5 signals → trigger → 3 actions');
+    assert.deepEqual(b2.nodes.find((n) => n.config.kind === 'news').config.outlets, ['bloomberg', 'reuters', 'wsj', 'ft', 'ap']);
+    assert.deepEqual(b2.nodes.find((n) => n.config.kind === 'x').config.handles, ['DegenerateNews', 'unusual_whales']);
+    assert.equal(b2.nodes.find((n) => n.config.kind === 'odds').config.marketId, 'KXFED-26DEC-T2.75');
+    const opt = b2.nodes.find((n) => n.config.kind === 'option').config;
+    assert.equal(opt.strikeMode, 'otm'); assert.equal(opt.strikeValue, 5); assert.equal(opt.amount.value, 1200);
+  }
+  await page.click('[data-act=zoom-fit]');
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(OUT, '5-all-blocks.png') });
+  // the pencil editors open on the new kinds
+  await page.click('.node.trigger [data-act=edit-node]');
+  assert.equal(await page.inputValue('[name=when]'), 'schedule');
+  assert.equal(await page.inputValue('[name=freq]'), 'weekly');
+  await page.selectOption('[name=freq]', 'monthly');
+  await page.fill('[name=monthday]', '15');
+  await page.click('[data-m=save]');
+  await page.waitForSelector('.node.trigger:has-text("every month on day 15")');
+  ok('pickers: earnings beat, earnings call, news outlets + keywords, X accounts, Kalshi odds, weekly schedule, option preview, close all, sell all; editors reopen them');
+
+  // ---- picker screenshots like Blink
+  await page.click('[data-act=add][data-type=signal]');
+  await page.waitForSelector('.pk-row:has-text("AAPL")');
+  await page.screenshot({ path: path.join(OUT, '6-signal-picker.png') });
+  await page.keyboard.press('Escape');
 
   // ---- phone width
   await page.setViewportSize({ width: 390, height: 844 });
