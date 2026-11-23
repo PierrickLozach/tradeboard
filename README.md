@@ -94,7 +94,7 @@ Public **Telegram channels** (`t.me/<name>`) are read with no key.
 - **How much to show:** *Decisions*, *Checks and AI*, or *Everything*. You can also filter by kind, block, period and search, or click *Everything in this run* for one whole check cycle.
 - **Live:** new events appear at the top while the window is open (*Live* / *Paused*).
 - **Export:** CSV or JSON lines.
-- **Storage:** one file per day in `data/audit/`, kept 30 days by default (Settings → Safety). About 1–3 MB a day for a board checking X every 30 s.
+- **Storage:** one file per day in `data/audit/`, kept 30 days by default (Settings → Safety). About 4 MB a day for a board checking X every 30 s, compressed to about 0.4 MB once the day is over (30 days ≈ 15 MB).
 - **Secrets are never written:** keys, tokens, passwords and cookies are masked, and a new key saved in Settings is recorded only by name.
 - **Backtests have their own trail, in simulated time:** what the replay read, the AI's answers, the trigger decisions and every paper order. Open it from the result (*Audit trail (N events)*).
 

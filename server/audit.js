@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import zlib from 'node:zlib';
 
 const als = new AsyncLocalStorage();
 let fallback = null;
@@ -97,13 +98,33 @@ export class Audit {
     for (const e of this.queue.splice(0)) { const f = this.file(e.at); by.set(f, (by.get(f) || '') + JSON.stringify(e) + '\n'); }
     for (const [f, lines] of by) { try { fs.appendFileSync(f, lines, { mode: 0o600 }); } catch (e) { console.error('[audit] cannot write', f, e.message); } }
   }
+  // delete days older than the kept period; compress finished days (about 10× smaller)
   prune() {
     if (!this.dir) return;
+    this.flush();
     const keep = Date.now() - Math.max(1, this.days) * 864e5;
+    const today = path.basename(this.file(Date.now()));
     for (const f of fs.readdirSync(this.dir)) {
-      const m = f.match(/^(\d{4})-(\d{2})-(\d{2})\.jsonl$/);
-      if (m && new Date(+m[1], +m[2] - 1, +m[3] + 1).getTime() < keep) fs.rmSync(path.join(this.dir, f), { force: true });
+      const m = f.match(/^(\d{4})-(\d{2})-(\d{2})\.jsonl(\.gz)?$/);
+      if (!m) continue;
+      const full = path.join(this.dir, f);
+      if (new Date(+m[1], +m[2] - 1, +m[3] + 1).getTime() < keep) { fs.rmSync(full, { force: true }); continue; }
+      if (!m[4] && f !== today) {
+        try {
+          const gz = full + '.gz';
+          const old = fs.existsSync(gz) ? zlib.gunzipSync(fs.readFileSync(gz)) : Buffer.alloc(0);
+          fs.writeFileSync(gz, zlib.gzipSync(Buffer.concat([old, fs.readFileSync(full)])), { mode: 0o600 });
+          fs.rmSync(full);
+        } catch (e) { console.error('[audit] cannot compress', f, e.message); }
+      }
     }
+  }
+  readDay(name) {
+    const full = path.join(this.dir, name);
+    let text = '';
+    try { if (fs.existsSync(full + '.gz')) text += zlib.gunzipSync(fs.readFileSync(full + '.gz')).toString('utf8'); } catch {}
+    try { if (fs.existsSync(full)) text += fs.readFileSync(full, 'utf8'); } catch {}
+    return text;
   }
   // newest first. f: {boardId, nodeId, run, level (minimum), types[], q, from, to, before (id or time), limit, source}
   query(f = {}) {
@@ -120,13 +141,12 @@ export class Audit {
       for (let i = this.ring.length - 1; i >= 0 && out.length < limit; i--) if (ok(this.ring[i])) out.push(this.ring[i]);
       return out;
     }
-    const files = fs.readdirSync(this.dir).filter((x) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(x)).sort().reverse();
+    const files = [...new Set(fs.readdirSync(this.dir).filter((x) => /^\d{4}-\d{2}-\d{2}\.jsonl(\.gz)?$/.test(x)).map((x) => x.replace(/\.gz$/, '')))].sort().reverse();
     for (const name of files) {
       const day = Date.parse(name.slice(0, 10) + 'T00:00:00');
       if (day - 864e5 > Math.min(to, before)) continue;
       if (day + 2 * 864e5 < from) break;
-      let lines;
-      try { lines = fs.readFileSync(path.join(this.dir, name), 'utf8').split('\n'); } catch { continue; }
+      const lines = this.readDay(name).split('\n');
       for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
         if (!lines[i]) continue;
         let e; try { e = JSON.parse(lines[i]); } catch { continue; }
@@ -140,7 +160,7 @@ export class Audit {
   stats() {
     if (!this.dir) return { events: this.ring.length };
     let bytes = 0, files = 0;
-    for (const f of fs.readdirSync(this.dir)) { if (!f.endsWith('.jsonl')) continue; files++; bytes += fs.statSync(path.join(this.dir, f)).size; }
+    for (const f of fs.readdirSync(this.dir)) { if (!/\.jsonl(\.gz)?$/.test(f)) continue; files++; bytes += fs.statSync(path.join(this.dir, f)).size; }
     return { files, bytes, days: this.days };
   }
 }

@@ -44,8 +44,15 @@ test('store: one file per day, newest first, filters, older pages, pruning, CSV'
   assert.match(csv.split('\n')[0], /^time,level,type,board,block,run,title,text,ms,data$/);
   assert.equal(csv.trim().split('\n').length, 4);
   const old = path.join(dir, '2020-01-01.jsonl'); fs.writeFileSync(old, '{}\n');
+  a.days = 36500;
   a.prune();
-  assert.ok(!fs.existsSync(old), 'files older than the kept days are deleted');
+  assert.ok(fs.existsSync(path.join(dir, '2026-11-20.jsonl.gz')) && !fs.existsSync(path.join(dir, '2026-11-20.jsonl')), 'finished days are compressed');
+  assert.deepEqual(a.query({ level: 'debug' }).map((e) => e.title), ['AI found 1 trade call', 'Order: Long BTC', 'nothing new'], 'and still read');
+  t = Date.parse('2026-11-20T23:59:00'); a.record({ type: 'check', level: 'debug', title: 'late line' }); a.flush();
+  assert.equal(a.query({ level: 'debug', q: 'late line' }).length, 1, 'a line written after compression is read too');
+  a.days = 30;
+  a.prune();
+  assert.ok(!fs.existsSync(old) && !fs.existsSync(old + '.gz'), 'files older than the kept days are deleted');
 });
 
 test('context: board, run and block follow the work through awaits; another audit can take over (backtests); silent', async () => {

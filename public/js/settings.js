@@ -210,7 +210,7 @@ function safetyTab(body, S, refresh) {
       <label class="field"><span>Max leverage</span><input name="maxLeverage" type="number" value="${s.maxLeverage}"></label>
       <label class="field"><span>Daily loss limit (USD, 0 = none)</span><input name="dailyLossLimitUsd" type="number" value="${s.dailyLossLimitUsd}"></label>
     </div>
-    <label class="field"><span>Keep the audit trail for (days)</span><input name="auditDays" type="number" min="1" max="365" value="${s.auditDays || 30}"><span class="hint">Every check, AI read, order and change is written to data/audit on this computer, one file per day (about 1–3 MB a day for a board checking X every 30 s). Secrets are never written.</span></label>
+    <label class="field"><span>Keep the audit trail for (days)</span><input name="auditDays" type="number" min="1" max="365" value="${s.auditDays || 30}"><span class="hint">Every check, AI read, order and change is written to data/audit on this computer, one file per day (about 4 MB a day for a board checking X every 30 s, compressed to about 0.4 MB once the day is over). Secrets are never written.</span></label>
     <label class="field"><span>Check boards every (seconds)</span><input name="tickSeconds" type="number" min="5" value="${s.tickSeconds}"><span class="hint">Stops and take profits that the exchange does not hold are watched at this pace. Tradeboard must keep running for boards to work.</span></label>
     <p class="hint muted">Limits apply to real-money accounts. Nothing here is financial advice; leverage can lose the whole margin.</p>
     <div><button class="btn primary" data-save>Save</button></div>`;

@@ -130,6 +130,7 @@ export class Engine {
       const nodes = test ? structuredClone(board.nodes) : board.nodes;
       const ctx = this.signalCtx();
       const results = new Map();
+      let checkedAny = false;
       for (const s of nodes.filter((n) => n.type === 'signal')) {
         let r;
         const was = s.state?.value;
@@ -137,7 +138,7 @@ export class Engine {
         await withTrace({ nodeId: s.id }, async () => {
           try { r = await evaluateSignal(s, ctx, { test }); s.state.error = null; }
           catch (e) { r = { value: false, event: false, error: e.message, detail: e.message }; s.state.error = e.message; }
-          if (!r.skipped) traceCheck(s, r, was, Date.now() - c0);
+          if (!r.skipped) { checkedAny = true; traceCheck(s, r, was, Date.now() - c0); }
         });
         if (!r.skipped) { s.state.detail = r.detail; s.state.value = r.value; s.state.lastCheck = now; }
         const ev = SIGNAL_KINDS[s.config.kind]?.event;
@@ -156,7 +157,7 @@ export class Engine {
         const fire = this.evalTrigger(t, inputs, now, test);
         const why = test ? t.state?.whyTest : t.state.why;
         const ins = board.edges.filter((e) => e.to === t.id).map((e) => { const n = board.nodes.find((x) => x.id === e.from); const r = results.get(e.from); return { block: n?.title, value: !!r?.value, new: !!r?.event, calls: r?.calls?.length || 0 }; });
-        trace({ type: 'trigger', nodeId: t.id, level: fire ? 'event' : 'debug', title: fire ? `${t.title}: fires` : `${t.title}: does not fire`, text: why, data: { when: t.config.when, mode: t.config.mode, logic: t.config.logic, inputs: ins, status: t.state.status, fires: t.state.fires || 0 } });
+        if (fire || checkedAny || !ins.length) trace({ type: 'trigger', nodeId: t.id, level: fire ? 'event' : 'debug', title: fire ? `${t.title}: fires` : `${t.title}: does not fire`, text: why, data: { when: t.config.when, mode: t.config.mode, logic: t.config.logic, inputs: ins, status: t.state.status, fires: t.state.fires || 0 } });
         report.triggers.push({ id: t.id, title: t.title, fire, status: t.state.status });
         if (!fire) continue;
         const evidence = inputs.find((r) => r.evidence)?.evidence;
@@ -176,7 +177,8 @@ export class Engine {
       if (!test) { board.lastRun = now; this.emit({ type: 'board', board }); }
       const fired = report.triggers.filter((x) => x.fire).length;
       const checked = report.signals.length;
-      trace({ type: 'run', level: fired || report.actions.length ? 'info' : 'debug', title: test ? 'Test run' : `Run: ${fired ? `${fired} trigger${fired > 1 ? 's' : ''} fired` : 'nothing to do'}`, text: `${checked} signal${checked === 1 ? '' : 's'} checked${report.signals.filter((x) => x.error).length ? `, ${report.signals.filter((x) => x.error).length} with an error` : ''}, ${report.actions.length} action${report.actions.length === 1 ? '' : 's'} run`, ms: Date.now() - t0, data: { signals: report.signals.map((x) => ({ block: x.title, value: !!x.value, detail: x.detail, error: x.error })), triggers: report.triggers.map((x) => ({ block: x.title, fired: x.fire, status: x.status })), actions: report.actions.map((x) => ({ id: x?.id, ok: x?.ok, error: x?.error, skipped: x?.skipped })) } });
+      const errors = report.signals.some((x) => x.error);
+      if (fired || report.actions.length || errors || test) trace({ type: 'run', level: fired || report.actions.length || errors ? 'info' : 'debug', title: test ? 'Test run' : `Run: ${fired ? `${fired} trigger${fired > 1 ? 's' : ''} fired` : 'nothing to do'}`, text: `${checked} signal${checked === 1 ? '' : 's'} checked${report.signals.filter((x) => x.error).length ? `, ${report.signals.filter((x) => x.error).length} with an error` : ''}, ${report.actions.length} action${report.actions.length === 1 ? '' : 's'} run`, ms: Date.now() - t0, data: { signals: report.signals.map((x) => ({ block: x.title, value: !!x.value, detail: x.detail, error: x.error })), triggers: report.triggers.map((x) => ({ block: x.title, fired: x.fire, status: x.status })), actions: report.actions.map((x) => ({ id: x?.id, ok: x?.ok, error: x?.error, skipped: x?.skipped })) } });
       return report;
     } finally { this.busy.delete(board.id); }
   }
@@ -721,7 +723,7 @@ export function tracedFetch(f) {
       const len = Number(r.headers?.get?.('content-length')) || undefined;
       const extra = {};
       for (const h of ['x-rate-limit-remaining', 'x-rate-limit-reset', 'retry-after']) { const v = r.headers?.get?.(h); if (v) extra[h] = v; }
-      trace({ type: 'request', level: r.ok ? 'debug' : r.status === 429 || r.status === 402 ? 'warn' : 'warn', title: `${method} ${host} → ${r.status}`, text: u, ms: Date.now() - t0, data: { method, url: u, status: r.status, bytes: len, ...extra } });
+      trace({ type: 'request', level: r.ok ? 'debug' : 'warn', title: `${method} ${host} → ${r.status}`, text: r.ok ? '' : u, ms: Date.now() - t0, data: { method, url: u, status: r.status, bytes: len, ...extra } });
       return r;
     } catch (e) {
       trace({ type: 'request', level: 'warn', title: `${method} ${host} failed`, text: `${u} · ${e.message}`, ms: Date.now() - t0, data: { method, url: u, error: e.message } });
