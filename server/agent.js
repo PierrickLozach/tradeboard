@@ -127,10 +127,12 @@ Current board: ${boardForAI(board)}`;
   const result = { reply: String(out.reply || '').trim() || 'Done.', rules: [], changed: false };
   if (out.board && Array.isArray(out.board.nodes)) {
     const backup = { nodes: board.nodes, edges: board.edges, name: board.name };
+    const shape = (b) => JSON.stringify([b.nodes.map((n) => [n.id, n.type, n.config]), b.edges.map((e) => [e.from, e.to])]);
+    const before = shape(board);
     try {
       applyGraph(board, out.board);
       if (out.board.name) board.name = String(out.board.name).slice(0, 80);
-      result.changed = true;
+      result.changed = shape(board) !== before;
       result.rules = (Array.isArray(out.rules) ? out.rules : []).slice(0, 12).map((r) => ({ title: String(r.title || '').slice(0, 300), detail: String(r.detail || '').slice(0, 300) }));
     } catch (e) {
       Object.assign(board, backup);
