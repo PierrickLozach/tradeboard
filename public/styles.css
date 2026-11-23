@@ -51,8 +51,8 @@ button { cursor: pointer; }
 [hidden] { display: none !important; }
 .muted { color: var(--muted); }
 
-.app { display: grid; grid-template-columns: 120px 340px 1fr; grid-template-rows: 58px 1fr; height: 100vh; }
-.app.side-hidden { grid-template-columns: 0 340px 1fr; }
+.app { --side-w: 160px; --left-w: 380px; display: grid; grid-template-columns: var(--side-w) var(--left-w) 1fr; grid-template-rows: 58px 1fr; height: 100vh; position: relative; }
+.app.side-hidden { grid-template-columns: 0 var(--left-w) 1fr; }
 .app.side-hidden .side { visibility: hidden; }
 .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); background: var(--surface); z-index: 5; }
 .brand { font-weight: 600; font-size: 18px; color: var(--fg); text-decoration: none; letter-spacing: -.01em; margin-right: 22px; }
@@ -610,3 +610,17 @@ select.inline-select:not([multiple]) { padding: 1px 20px 1px 7px; border-radius:
 .hv-tip .m { margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hv-tip .up { color: var(--green); } .hv-tip .down { color: var(--red); }
 .node .chart.hoverable .hv-tip { min-width: 150px; }
+
+/* ---------- pane resize bars (over the borders between the columns) */
+.pane-bar { position: absolute; top: 58px; bottom: 0; width: 9px; margin-left: -5px; cursor: col-resize; z-index: 6; touch-action: none; }
+.pane-bar[data-pane=side] { left: var(--side-w); }
+.pane-bar[data-pane=left] { left: calc(var(--side-w) + var(--left-w)); }
+.app.side-hidden .pane-bar[data-pane=side] { display: none; }
+.app.side-hidden .pane-bar[data-pane=left] { left: var(--left-w); }
+.pane-bar::after { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 1px; background: transparent; transition: background .12s, width .12s, left .12s; }
+.pane-bar:hover::after, .pane-bar:focus-visible::after, .app.resizing .pane-bar:active::after { background: var(--blue); width: 3px; left: 3px; }
+.pane-bar:focus { outline: none; }
+.app.resizing, .app.resizing * { cursor: col-resize !important; user-select: none !important; }
+.app.resizing iframe, .app.resizing .canvas { pointer-events: none; }
+.side .recent, .side .side-new, .side .side-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 900px) { .pane-bar { display: none; } }

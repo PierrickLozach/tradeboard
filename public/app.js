@@ -7,6 +7,7 @@ import { signalPicker, triggerPicker, actionPicker, closePicker } from './js/pic
 import { openBacktest, onBacktestEvent } from './js/backtest.js';
 import { openAudit, onAuditEvent, onAuditStatus } from './js/audit.js';
 import { setCardSettings } from './js/cards.js';
+import { initPanes } from './js/panes.js';
 import { setEditorSettings } from './js/editors.js';
 import { checkEvery, everyLabel } from './js/intervals.js';
 
@@ -226,6 +227,7 @@ function toggleTheme() {
   syncThemeButton();
 }
 systemDark.addEventListener('change', syncThemeButton);
+initPanes(document.getElementById('app'));
 syncThemeButton();
 
 // A block from a picker. Links it when there is only one obvious place for it.
@@ -263,7 +265,7 @@ document.addEventListener('click', async (e) => {
   const act = t.dataset.act;
   try {
     switch (act) {
-      case 'toggle-side': $('#app').classList.toggle('side-hidden'); break;
+      case 'toggle-side': $('#app').classList.toggle('side-hidden'); window.dispatchEvent(new Event('resize')); break;
       case 'new-board': await newBoard(); break;
       case 'open-board': await openBoard(t.dataset.id); break;
       case 'toggle-theme': toggleTheme(); break;

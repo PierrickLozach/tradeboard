@@ -619,6 +619,36 @@ try {
   }
   ok('the sun/moon button switches light and dark mode (remembered); the gear opens Settings');
 
+  // ---- resize the panes: drag the bars, keyboard, double-click to reset, kept after a reload
+  {
+    const width = (sel) => page.locator(sel).evaluate((e) => Math.round(e.getBoundingClientRect().width));
+    const drag = async (pane, dx) => { const b = await page.locator(`.pane-bar[data-pane=${pane}]`).boundingBox(); await page.mouse.move(b.x + b.width / 2, b.y + 200); await page.mouse.down(); await page.mouse.move(b.x + b.width / 2 + dx, b.y + 200, { steps: 6 }); await page.mouse.up(); };
+    const side0 = await width('.side'), left0 = await width('.left');
+    await drag('side', 60);
+    assert.equal(await width('.side'), side0 + 60, 'the boards list is wider');
+    await drag('left', 120);
+    assert.equal(await width('.left'), left0 + 120, 'the chat is wider');
+    await drag('left', -2000);
+    assert.equal(await width('.left'), 280, 'the chat stops at its minimum');
+    await page.locator('.pane-bar[data-pane=left]').focus();
+    await page.keyboard.press('Shift+ArrowRight');
+    assert.equal(await width('.left'), 320, 'Shift + → widens by 40 px');
+    await page.reload();
+    await page.waitForSelector('.node');
+    assert.equal(await width('.left'), 320, 'kept after a reload');
+    assert.equal(await width('.side'), side0 + 60);
+    await page.locator('.pane-bar[data-pane=left]').dblclick();
+    await page.locator('.pane-bar[data-pane=side]').dblclick();
+    assert.equal(await width('.left'), 380, 'double-click resets');
+    assert.equal(await width('.side'), 160);
+    // the bar follows when the boards list is hidden
+    await page.click('[data-act=toggle-side]');
+    const bar = await page.locator('.pane-bar[data-pane=left]').boundingBox();
+    assert.ok(Math.abs(bar.x + bar.width / 2 - 380) <= 1, 'the chat bar moves to the left edge of the hidden list');
+    await page.click('[data-act=toggle-side]');
+  }
+  ok('panes resize with the bars between them (drag, keyboard, double-click to reset, remembered)');
+
   // ---- picker screenshots like Blink
   await page.click('[data-act=add][data-type=signal]');
   await page.waitForSelector('.pk-row:has-text("AAPL")');

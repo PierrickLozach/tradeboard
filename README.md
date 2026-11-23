@@ -25,6 +25,8 @@ npm start            # → http://127.0.0.1:8790
 
 Boards only run while `npm start` is running.
 
+**Resize the panes:** drag the bars between the boards list, the chat and the workspace (or focus one and use ← →, Shift for bigger steps). Double-click a bar to reset it. The widths are remembered in this browser.
+
 **Light and dark mode:** the sun/moon button at the top right switches them (the gear next to it opens Settings). At first it follows the system setting; your choice is remembered in this browser.
 
 ## Hosting on Cloudflare
@@ -262,7 +264,7 @@ Put HTTPS in front of it (Cloudflare Tunnel, Caddy…). Sign-in attempts are thr
 ```sh
 npm test                     # 117 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
 npm run test:browser:setup   # once: Playwright + Chromium in test/browser
-npm run test:browser         # 23-step end-to-end test of the interface: every picker tab, chat → follow board, a post → paper trade → his close, the audit trail (live), backtests from the button and the chat, dark mode
+npm run test:browser         # 24-step end-to-end test of the interface: every picker tab, chat → follow board, a post → paper trade → his close, the audit trail (live), backtests from the button and the chat, dark mode
 ```
 
 ## Layout
