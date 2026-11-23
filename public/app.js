@@ -5,7 +5,7 @@ import { editSignal, editTrigger, editAction } from './js/editors.js';
 import { openSettings } from './js/settings.js';
 import { signalPicker, triggerPicker, actionPicker, closePicker } from './js/pickers.js';
 import { openBacktest, onBacktestEvent } from './js/backtest.js';
-import { openAudit, onAuditEvent } from './js/audit.js';
+import { openAudit, onAuditEvent, onAuditStatus } from './js/audit.js';
 
 const S = { meta: null, state: null, board: null, tab: 'chat', sending: false, plays: null, ranges: {} };
 const ctx = { get accounts() { return S.state?.accounts || []; }, get maxLeverage() { return S.state?.settings?.maxLeverage || 20; }, ranges: S.ranges };
@@ -362,6 +362,9 @@ function showTest(r) {
 
 function events() {
   const es = new EventSource('/api/events');
+  let lost = false;
+  es.onerror = () => { lost = true; onAuditStatus({ connected: false }); };
+  es.onopen = () => { if (lost) { lost = false; onAuditStatus({ connected: true, reconnected: true }); if (S.board) api('/api/boards/' + S.board.id).then(setBoard).catch(() => {}); } };
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
     if (ev.type === 'board' && ev.board.id === S.board?.id) {
@@ -370,6 +373,8 @@ function events() {
     }
     if (ev.type === 'backtest') onBacktestEvent(ev.job);
     if (ev.type === 'audit') onAuditEvent(ev.ev);
+    if (ev.type === 'alive') onAuditStatus({ connected: true, aliveAt: ev.at, boardsOn: ev.boardsOn });
+    if (ev.type === 'board') onAuditStatus({ board: ev.board });
     if (ev.type === 'play' && ev.play.boardId === S.board?.id) {
       if (S.plays) { S.plays.plays.unshift(ev.play); if (S.tab === 'plays') { renderPlays(); if (['order', 'close'].includes(ev.play.type)) loadPlays(); } }
       if (['order', 'close', 'blocked', 'error', 'call'].includes(ev.play.type)) toast(`${ev.play.title}: ${ev.play.text}`, ev.play.type === 'error' || ev.play.type === 'blocked');

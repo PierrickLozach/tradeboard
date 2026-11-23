@@ -345,6 +345,7 @@ try {
     tb.audit.flush();
     await page.click('.plays-audit [data-act=audit]');
     await page.waitForSelector('.audit-modal .au-row');
+    assert.match(await page.textContent('.au-status'), /Running\.|Last check/, 'the status line says the board is running');
     const kinds = await page.$$eval('.audit-modal .au-row .au-main b', (xs) => xs.map((x) => x.textContent));
     assert.ok(kinds.some((t) => /^Order: /.test(t)), 'the order: ' + kinds.join(' | '));
     assert.ok(kinds.some((t) => /^Trade call: /.test(t)));

@@ -455,3 +455,9 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   .au-row .au-k, .au-row .au-n, .au-row .au-ms { display: none; }
   .au-kv { grid-template-columns: 90px 1fr; }
 }
+
+.au-status { display: flex; align-items: baseline; gap: 8px; padding: 8px 12px; border-radius: 10px; font-size: 13px; border: 1px solid var(--green-line); background: var(--green-bg); color: var(--green-ink); }
+.au-status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex: none; transform: translateY(-1px); }
+.au-status.bad { border-color: var(--red-line); background: var(--red-bg); color: var(--red-ink); } .au-status.bad .dot { background: var(--red); }
+.au-status.warn { border-color: var(--amber-line); background: var(--amber-bg); color: var(--amber-ink); } .au-status.warn .dot { background: var(--amber); }
+.au-status.idle { border-color: var(--line2); background: var(--soft2); color: var(--muted); } .au-status.idle .dot { background: var(--faint); }

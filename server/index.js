@@ -638,8 +638,18 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
   if (startEngine) engine.start();
-  if (startEngine) trace({ type: 'system', level: 'info', title: 'Tradeboard started', text: `${db.boards.filter((b) => b.status === 'on').length} board(s) On · live trading ${db.settings.liveTrading ? 'ON' : 'off'}`, data: { boardsOn: db.boards.filter((b) => b.status === 'on').map((b) => b.name) } });
-  const shutdown = () => { if (startEngine) trace({ type: 'system', level: 'info', title: 'Tradeboard stopped' }); engine.stop(); store.flush(); audit.flush(); };
+  // a heartbeat file says when the app was last alive; it is removed on a clean stop
+  const beatFile = path.join(dataDir, 'audit', '.alive');
+  if (startEngine) {
+    let last = null;
+    try { last = Number(fs.readFileSync(beatFile, 'utf8')) || null; } catch {}
+    if (last) trace({ type: 'system', level: 'warn', title: 'Tradeboard had stopped without closing', text: `last sign of life ${new Date(last).toLocaleString('en-GB')}; nothing was checked for ${Math.max(1, Math.round((Date.now() - last) / 60000))} min (the computer slept, restarted, or the app was killed)`, data: { lastAlive: last, downMinutes: Math.round((Date.now() - last) / 60000) } });
+    const beat = () => { try { fs.writeFileSync(beatFile, String(Date.now()), { mode: 0o600 }); } catch {} emit({ type: 'alive', at: Date.now(), boardsOn: db.boards.filter((b) => b.status === 'on').length }); };
+    beat();
+    setInterval(beat, 15000).unref();
+  }
+  if (startEngine) trace({ type: 'system', level: 'event', title: 'Tradeboard started', text: `${db.boards.filter((b) => b.status === 'on').length} board(s) On · live trading ${db.settings.liveTrading ? 'ON' : 'off'}`, data: { boardsOn: db.boards.filter((b) => b.status === 'on').map((b) => b.name) } });
+  const shutdown = () => { if (startEngine) { trace({ type: 'system', level: 'event', title: 'Tradeboard stopped', text: 'closed normally: boards are not checked until it starts again' }); try { fs.rmSync(beatFile, { force: true }); } catch {} } engine.stop(); store.flush(); audit.flush(); };
   return { app, store, engine, market, box, catalog, audit, shutdown };
 }
 

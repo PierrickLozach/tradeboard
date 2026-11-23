@@ -9,6 +9,9 @@ const PERIODS = [['live', 'Last 500'], ['1h', 'Last hour'], ['today', 'Today'], 
 let open = null; // the window showing now: { el, f, live, match(ev), add(ev) }
 
 export function onAuditEvent(ev) { if (open?.live && !open.backtest && open.match(ev)) open.add(ev); }
+// live status of the app and the board, shown above the trail
+const live = { connected: true, aliveAt: Date.now(), board: null };
+export function onAuditStatus(s) { Object.assign(live, s); if (s.board && open?.f.board && s.board.id !== open.f.board) return; if (s.reconnected && open && !open.backtest) open.reload(); open?.status(); }
 
 const pad = (n, w = 2) => String(n).padStart(w, '0');
 function stamp(t) {
@@ -41,6 +44,7 @@ export async function openAudit(opts = {}) {
         ${bt ? '' : '<button class="btn small au-live on" type="button" aria-pressed="true"><span class="dot"></span> Live</button>'}
         ${bt ? '' : '<button class="btn small" type="button" data-export="csv">CSV</button><button class="btn small" type="button" data-export="jsonl">JSON</button>'}
       </div>
+      ${bt ? '' : '<div class="au-status" role="status"></div>'}
       <div class="au-types">${TYPES.map(([v, l]) => `<button type="button" class="au-type" data-type="${v}" aria-pressed="false">${l}</button>`).join('')}<span class="au-run" hidden></span><span class="au-count muted"></span></div>
       <div class="au-list" role="log" aria-live="off"></div>
       <div class="au-foot"><button class="btn small au-more" type="button" hidden>Load older</button><span class="muted au-stats"></span></div>
@@ -103,6 +107,28 @@ export async function openAudit(opts = {}) {
     render();
     if (r.stats?.bytes != null) el.querySelector('.au-stats').textContent = `Kept ${r.stats.days} days on this computer · ${(r.stats.bytes / 1048576).toFixed(1)} MB in ${r.stats.files} file${r.stats.files === 1 ? '' : 's'} (data/audit)`;
   };
+
+  state.reload = () => load().catch(() => {});
+  state.status = () => {
+    const box = el.querySelector('.au-status');
+    if (!box) return;
+    const b = live.board && (!f.board || live.board.id === f.board) ? live.board : board;
+    const sigs = (b?.nodes || []).filter((n) => n.type === 'signal');
+    const lastCheck = Math.max(0, ...sigs.map((n) => n.state?.lastCheck || 0));
+    const failing = sigs.filter((n) => n.state?.error);
+    const ago = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+    let cls = 'ok', txt;
+    if (!live.connected) { cls = 'bad'; txt = '<b>Tradeboard is not answering.</b> The app has stopped, or this page lost its connection. Retrying every few seconds…'; }
+    else if (!b) txt = `<b>Tradeboard is running.</b> ${live.boardsOn ?? ''}${live.boardsOn != null ? ' board(s) On.' : ''}`;
+    else if (b.status !== 'on') { cls = 'idle'; txt = '<b>This board is Off:</b> nothing is checked until you switch it On.'; }
+    else if (failing.length) { cls = 'bad'; txt = `<b>Running, but ${failing.length === sigs.length ? 'checks are failing' : `${failing.length} of ${sigs.length} signals fail`}:</b> ${esc(failing[0].state.error)}${failing[0].state.failingSince ? ` (since ${new Date(failing[0].state.failingSince).toLocaleTimeString('en-GB')})` : ''}`; }
+    else if (lastCheck && Date.now() - lastCheck > 5 * 60000) { cls = 'warn'; txt = `<b>No check for ${ago(lastCheck).replace(' ago', '')}.</b> Last one at ${new Date(lastCheck).toLocaleTimeString('en-GB')}.`; }
+    else txt = `<b>Running.</b> ${lastCheck ? `Last check ${new Date(lastCheck).toLocaleTimeString('en-GB')} (${ago(lastCheck)}), no error.` : 'Waiting for the first check.'}`;
+    box.className = 'au-status ' + cls;
+    box.innerHTML = `<span class="dot"></span>${txt}`;
+  };
+  state.status();
+  const tickStatus = setInterval(() => { if (!el.isConnected) return clearInterval(tickStatus); state.status(); }, 5000);
 
   // ---- detail of one event
   const detail = (e) => {

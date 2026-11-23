@@ -195,3 +195,38 @@ test('backtest: its own trail, in simulated time, kept with the result', async (
   assert.ok(!r.audit.some((x) => x.level === 'debug'), 'only what matters (no routine checks) is kept');
   assert.equal(main.all().length, before, 'nothing of the backtest leaks into the live trail');
 });
+
+test('a failing source: one error, quieter repeats, then "working again" as a decision', async () => {
+  const audit = new Audit().makeDefault();
+  const dir = tmp();
+  const store = new Store(dir);
+  let up = false;
+  const engine = new Engine({ store, box: new SecretBox(dir), market: new FakeMarket({ BTC: 60000 }), fetchImpl: async () => { if (!up) throw new TypeError('fetch failed'); return new Response('<rss><channel></channel></rss>'); } });
+  const b = newBoard('net'); b.status = 'on'; store.data.boards.push(b);
+  applyGraph(b, { nodes: [{ id: 's', type: 'signal', config: { kind: 'rss', url: 'https://example.com/feed', statement: 'x' } }, { id: 't', type: 'trigger', config: {} }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'buy', amount: { type: 'usd', value: 10 } } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+  for (let i = 0; i < 3; i++) { b.nodes[0].state.nextCheck = 0; await engine.tick(); }
+  up = true; b.nodes[0].state.nextCheck = 0; await engine.tick();
+  const checks = audit.all().filter((e) => e.type === 'check');
+  assert.deepEqual(checks.map((e) => e.level), ['error', 'info', 'info', 'event', 'debug'].slice(0, checks.length));
+  assert.match(checks[1].title, /still failing \(2 checks in a row\)/);
+  const back = checks.find((e) => /working again/.test(e.title));
+  assert.ok(back, 'recovery recorded');
+  assert.match(back.text, /after 3 failed checks/);
+  assert.ok(audit.query({ level: 'event' }).some((e) => /working again/.test(e.title)), 'visible in the Decisions view');
+});
+
+test('start after a stop that did not close: recorded with how long nothing was checked; a clean stop is recorded too', async () => {
+  const { createApp } = await import('../server/index.js');
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'audit'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'audit', '.alive'), String(Date.now() - 12 * 60000));
+  const tb = createApp({ dataDir: dir, startEngine: true });
+  tb.engine.stop();
+  const ev = tb.audit.all();
+  const gap = ev.find((e) => e.title === 'Tradeboard had stopped without closing');
+  assert.ok(gap); assert.equal(gap.level, 'warn'); assert.equal(gap.data.downMinutes, 12);
+  assert.ok(ev.some((e) => e.title === 'Tradeboard started' && e.level === 'event'));
+  tb.shutdown();
+  assert.ok(!fs.existsSync(path.join(dir, 'audit', '.alive')), 'a clean stop removes the heartbeat');
+  assert.ok(tb.audit.all().some((e) => e.title === 'Tradeboard stopped' && e.level === 'event'));
+});

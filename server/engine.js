@@ -134,11 +134,12 @@ export class Engine {
       for (const s of nodes.filter((n) => n.type === 'signal')) {
         let r;
         const was = s.state?.value;
+        const prevErr = s.state?.error || null;
         const c0 = Date.now();
         await withTrace({ nodeId: s.id }, async () => {
           try { r = await evaluateSignal(s, ctx, { test }); s.state.error = null; }
           catch (e) { r = { value: false, event: false, error: e.message, detail: e.message }; s.state.error = e.message; }
-          if (!r.skipped) { checkedAny = true; traceCheck(s, r, was, Date.now() - c0); }
+          if (!r.skipped) { checkedAny = true; traceHealth(s, r, prevErr, now); traceCheck(s, r, was, Date.now() - c0); }
         });
         if (!r.skipped) { s.state.detail = r.detail; s.state.value = r.value; s.state.lastCheck = now; }
         const ev = SIGNAL_KINDS[s.config.kind]?.event;
@@ -694,13 +695,29 @@ const PLAY_LEVEL = { error: 'error', blocked: 'warn', skipped: 'info', waiting: 
 const PLAY_WORD = { call: 'Trade call', signal: 'Signal', trigger: 'Trigger', order: 'Order', close: 'Closed', update: 'Updated', waiting: 'Waiting', skipped: 'Not followed', blocked: 'Blocked', error: 'Error', notify: 'Notification', board: 'Board' };
 const aiPost = (item) => ({ id: item.id, author: item.author, at: item.at, url: item.url, text: String(item.text || '').slice(0, 2000), context: item.context ? String(item.context).slice(0, 600) : undefined });
 
+// a signal that starts failing, keeps failing, or works again
+function traceHealth(s, r, prevErr, now) {
+  const st = s.state;
+  if (r.error) {
+    if (!prevErr) { st.failingSince = now; st.failCount = 0; }
+    st.failCount = (st.failCount || 0) + 1;
+    return;
+  }
+  if (prevErr && st.failingSince) {
+    const mins = Math.max(1, Math.round((now - st.failingSince) / 60000));
+    trace({ type: 'check', level: 'event', title: `${s.title}: working again`, text: `after ${st.failCount || 1} failed check${st.failCount > 1 ? 's' : ''} over ${mins} min (since ${new Date(st.failingSince).toLocaleTimeString('en-GB')}): ${prevErr}`, data: { failedChecks: st.failCount, since: st.failingSince, lastError: prevErr } });
+  }
+  st.failingSince = null; st.failCount = 0;
+}
+
 function traceCheck(s, r, was, ms) {
   const c = s.config;
   const checked = r.checked || [];
   const matched = r.event && r.value;
-  const level = r.error ? 'error' : matched ? 'event' : checked.length || (was !== undefined && was !== r.value) ? 'info' : 'debug';
+  const repeat = r.error && (s.state?.failCount || 0) > 1;
+  const level = r.error ? (repeat ? 'info' : 'error') : matched ? 'event' : checked.length || (was !== undefined && was !== r.value) ? 'info' : 'debug';
   const fetched = s.state?.lastFetched;
-  const head = r.error ? 'could not be checked' : matched ? (r.calls?.length ? `${r.calls.length} trade call${r.calls.length > 1 ? 's' : ''}` : 'yes') : r.value ? 'true' : checked.length ? `${checked.length} new item${checked.length > 1 ? 's' : ''}, no match` : 'nothing new';
+  const head = r.error ? (repeat ? `still failing (${s.state.failCount} checks in a row)` : 'could not be checked') : matched ? (r.calls?.length ? `${r.calls.length} trade call${r.calls.length > 1 ? 's' : ''}` : 'yes') : r.value ? 'true' : checked.length ? `${checked.length} new item${checked.length > 1 ? 's' : ''}, no match` : 'nothing new';
   trace({
     type: 'check', level, title: `${s.title}: ${head}`, text: r.error || r.detail, ms,
     data: {
@@ -723,10 +740,10 @@ export function tracedFetch(f) {
       const len = Number(r.headers?.get?.('content-length')) || undefined;
       const extra = {};
       for (const h of ['x-rate-limit-remaining', 'x-rate-limit-reset', 'retry-after']) { const v = r.headers?.get?.(h); if (v) extra[h] = v; }
-      trace({ type: 'request', level: r.ok ? 'debug' : 'warn', title: `${method} ${host} → ${r.status}`, text: r.ok ? '' : u, ms: Date.now() - t0, data: { method, url: u, status: r.status, bytes: len, ...extra } });
+      trace({ type: 'request', level: r.ok ? 'debug' : 'info', title: `${method} ${host} → ${r.status}`, text: r.ok ? '' : u, ms: Date.now() - t0, data: { method, url: u, status: r.status, bytes: len, ...extra } });
       return r;
     } catch (e) {
-      trace({ type: 'request', level: 'warn', title: `${method} ${host} failed`, text: `${u} · ${e.message}`, ms: Date.now() - t0, data: { method, url: u, error: e.message } });
+      trace({ type: 'request', level: 'info', title: `${method} ${host} failed`, text: `${u} · ${e.message}`, ms: Date.now() - t0, data: { method, url: u, error: e.message } });
       throw e;
     }
   };
