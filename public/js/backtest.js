@@ -2,7 +2,7 @@
 import { api, modal, esc, toast, money, when } from './ui.js';
 import { openAudit } from './audit.js';
 
-const DAYS = [[7, '7 days'], [14, '14 days'], [30, '30 days'], [60, '60 days'], [90, '90 days'], [180, '6 months'], [365, '1 year']];
+const DAYS = [[7, '7 days'], [14, '14 days'], [30, '30 days'], [60, '60 days'], [90, '90 days'], [180, '180 days'], [365, '365 days']];
 let current = null; // { el, jobId }
 
 export function onBacktestEvent(job) {
@@ -31,11 +31,11 @@ function formHtml(board, prev = null) {
   return `${prev ? `<div class="callout blue">Re-running <b>${fmtWhen(prev.from)} → ${fmtWhen(prev.to)}</b>${prev.label ? ` with ${esc(prev.label)}` : ''}: the same posts${x ? ', already downloaded,' : ''} and the AI’s earlier readings are used again, so ${x ? 'nothing is read from X and ' : ''}nothing is paid twice. Change the money settings below.</div>` : `<p class="muted">Replays this board over a past period with the same rules: ${x ? 'the posts published at the time are read by your AI, ' : ''}orders are filled at the exchange prices of that moment, stops and targets are checked on every candle, on paper money. Nothing is traded.</p>`}
     <div class="field"><span>Period</span><div class="pk-pills" data-days>${prev ? '<button type="button" class="pk-pill on" data-d="same">Same period</button>' : ''}${DAYS.map(([d, l]) => `<button type="button" class="pk-pill ${d === 30 && !prev ? 'on' : ''}" data-d="${d}">${l}</button>`).join('')}<button type="button" class="pk-pill" data-d="custom">Dates…</button></div></div>
     <div class="grid2 bt-dates" hidden><label class="field"><span>From</span><input type="date" name="from"></label><label class="field"><span>To</span><input type="date" name="to"></label></div>
-    <div class="grid3 bt-money">
+    <div class="grid2 bt-money">
       <label class="field"><span>Starting capital ($)</span><input name="startBalance" type="number" value="10000" min="100" step="100"></label>
       <label class="field"><span>Put into each trade</span><span class="bt-per"><input name="perValue" type="number" value="10" min="0.1" step="0.1" aria-label="Amount per trade"><select name="perType" aria-label="Unit"><option value="pct" selected>% of the cash</option><option value="usd">dollars</option><option value="board">as on the board</option></select></span></label>
-      <div class="bt-exposure muted" aria-live="polite"></div>
     </div>
+    <div class="bt-exposure muted" aria-live="polite"></div>
     <div class="grid3">
       <label class="field"><span>Reaction time after a post (s)</span><input name="latencySeconds" type="number" min="0" placeholder="automatic"><span class="hint">Empty: half the check interval plus 30 s (with checks every 5 min, 180 s), as live.</span></label>
       ${x ? `<label class="check bt-offline"><input type="checkbox" name="offline" ${prev ? 'checked' : ''}> Only posts already downloaded <span class="hint">No X request at all; days never downloaded have no posts.</span></label>` : ''}

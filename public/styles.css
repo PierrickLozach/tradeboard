@@ -585,9 +585,9 @@ select.inline-select:not([multiple]) { padding: 1px 20px 1px 7px; border-radius:
 .bt-per select:not([multiple]) { flex: 1; min-width: 0; }
 .bt-per.off input { opacity: .45; }
 .bt-money { align-items: end; }
-.bt-exposure { font-size: 12.5px; line-height: 1.45; padding-bottom: 6px; }
+.bt-exposure { font-size: 12.5px; line-height: 1.45; margin-top: -4px; }
 .bt-exposure b { color: var(--fg); font-weight: 600; }
 .bt-exposure .down { color: var(--red); }
 
-.bt-offline { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; padding-top: 22px; flex-wrap: wrap; }
-.bt-offline .hint { display: block; width: 100%; padding-left: 24px; margin-top: -2px; }
+.bt-offline { display: flex; align-items: center; gap: 8px; font-size: 13px; padding-top: 22px; flex-wrap: wrap; align-self: start; }
+.bt-offline .hint { display: block; width: 100%; padding-left: 24px; margin-top: 2px; font-weight: 400; color: var(--muted); }
