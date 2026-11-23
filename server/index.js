@@ -32,7 +32,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   const audit = new Audit({ dir: path.join(dataDir, 'audit'), emit: (ev) => emit({ type: 'audit', ev }), days: Number(store.data.settings.auditDays) || 30 }).makeDefault();
   setInterval(() => audit.prune(), 6 * 3600000).unref();
   const catalog = new Catalog({ market, fetchImpl });
-  const engine = new Engine({ store, box, market, catalog, emit, fetchImpl });
+  const engine = new Engine({ store, box, market, catalog, emit, fetchImpl, readsFile: path.join(dataDir, 'cache', 'ai-reads.json') });
   const db = store.data;
   let exchangesCache = null;
 
@@ -487,10 +487,21 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   const testHistory = process.env.TB_TEST_HISTORY === '1' ? { loader: async (a, from, to) => { const c = []; for (let t = Math.floor(from / 36e5) * 36e5, i = 0; t < to; t += 36e5, i++) { const px = 68000 + 2500 * Math.sin(i / 9) - i * 4; c.push({ t, o: px, h: px * 1.004, l: px * 0.996, c: px * (1 + Math.sin(i) / 400) }); } return { candles: c, source: 'test candles', tf: '1h' }; } } : null;
   const btSummary = (r) => ({ id: r.id, boardId: r.boardId, at: r.at, params: r.params, summary: r.summary });
   // "what if" settings for one backtest: [{id, config}] merged onto a copy of the board; the board itself is not changed
-  function variantOf(b, changes) {
-    if (!Array.isArray(changes) || !changes.length) return { board: b, label: '' };
+  // per trade in a backtest: { type: 'pct', value } (% of the cash available at that moment) or { type: 'usd', value }; null = the board's own amount
+  const sizedActions = (bd) => bd.nodes.filter((n) => n.type === 'action' && (n.config.kind === 'follow' || (n.config.kind === 'trade' && n.config.side !== 'sell')));
+  function cleanPerTrade(q) {
+    if (!q || typeof q !== 'object' || !['pct', 'usd'].includes(q.type)) return null;
+    const value = Number(q.value);
+    if (!(value > 0)) throw err('Per trade: give an amount above 0', 400);
+    if (q.type === 'pct' && value > 100) throw err('Per trade: at most 100% of the cash', 400);
+    return { type: q.type, value: Math.round(value * 100) / 100 };
+  }
+  function variantOf(b, changes, perTrade) {
+    changes = Array.isArray(changes) ? changes : [];
+    if (!changes.length && !perTrade) return { board: b, label: '' };
     const v = structuredClone(b);
     const words = [];
+    if (perTrade) for (const n of sizedActions(v)) n.config.amount = { ...perTrade };
     for (const ch of changes.slice(0, 20)) {
       const i = v.nodes.findIndex((n) => n.id === ch?.id);
       if (i < 0 || !ch.config || typeof ch.config !== 'object') throw err(`No block ${ch?.id} on this board`, 400);
@@ -499,18 +510,20 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
       const c = ch.config;
       if (c.leverage != null) words.push(`${v.nodes[i].config.leverage}×`);
       if (c.assets) words.push(c.assets.length ? `${c.assets.join(', ')} only` : 'any coin');
-      if (c.amount) words.push(`$${v.nodes[i].config.amount.value}${v.nodes[i].config.amount.type === 'pct' ? '%' : ''} per trade`);
+      if (c.amount) { const a = v.nodes[i].config.amount; words.push(a.type === 'pct' ? `${a.value}% of cash per trade` : `$${a.value} per trade`); }
       if (c.stopLossPct !== undefined) words.push(c.stopLossPct == null ? 'no stop' : `stop −${c.stopLossPct}%`);
       if (c.takeProfitPct !== undefined) words.push(c.takeProfitPct == null ? 'no target' : `target +${c.takeProfitPct}%`);
       if (c.sides) words.push(c.sides.join(' + '));
       if (c.minConfidence != null) words.push(`AI confidence ≥ ${c.minConfidence}`);
     }
-    return { board: v, label: words.length ? words.join(', ') : 'modified copy' };
+    return { board: v, label: words.length ? words.join(', ') : changes.length ? 'modified copy' : '' };
   }
   function startBacktest(b, opts = {}) {
     const running = [...jobs.values()].find((j) => j.boardId === b.id && j.status === 'running');
     if (running) return running;
-    const variant = variantOf(b, opts.changes);
+    const perTrade = cleanPerTrade(opts.perTrade);
+    const variant = variantOf(b, opts.changes, perTrade);
+    opts = { ...opts, perTrade };
     const job = { id: 'job_' + uid(), boardId: b.id, status: 'running', phase: 'Starting', progress: 0, startedAt: Date.now(), params: opts };
     jobs.set(job.id, job);
     const send = () => emit({ type: 'backtest', job: { ...job, result: undefined } });
@@ -537,7 +550,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.post('/api/boards/:id/backtest', wrap((req) => {
     const b = getBoard(req.params.id);
     const q = req.body || {};
-    const job = startBacktest(b, { days: Number(q.days) || 30, from: q.from ? Date.parse(q.from) : undefined, to: q.to ? Date.parse(q.to) : undefined, startBalance: Math.max(100, Number(q.startBalance) || 10000), latencySeconds: q.latencySeconds == null || q.latencySeconds === '' ? undefined : Math.max(0, Math.min(3600, Number(q.latencySeconds))), maxPosts: Math.max(10, Math.min(3000, Number(q.maxPosts) || 400)), changes: q.changes });
+    const when = (v) => (v == null || v === '' ? undefined : Number(v) || Date.parse(v) || undefined);
+    const job = startBacktest(b, { days: Number(q.days) || 30, from: when(q.from), to: when(q.to), offline: q.offline === true, startBalance: Math.max(100, Number(q.startBalance) || 10000), latencySeconds: q.latencySeconds == null || q.latencySeconds === '' ? undefined : Math.max(0, Math.min(3600, Number(q.latencySeconds))), maxPosts: Math.max(10, Math.min(3000, Number(q.maxPosts) || 400)), changes: q.changes, perTrade: q.perTrade });
     return { ...job };
   }));
   app.get('/api/backtest-jobs/:id', wrap((req) => { const j = jobs.get(req.params.id); if (!j) throw err('Job not found', 404); return j; }));
@@ -577,7 +591,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     if (r.status) setStatus(b, r.status);
     if (r.backtest && b.nodes.some((n) => n.type === 'action')) {
       const days = Math.max(1, Math.min(365, Number(r.backtest.days) || 30));
-      startBacktest(b, { days, startBalance: Number(r.backtest.startBalance) || 10000, changes: r.backtest.changes, maxPosts: Math.min(3000, Math.max(400, days * 4)), onDone: (res) => {
+      startBacktest(b, { days, startBalance: Number(r.backtest.startBalance) || 10000, changes: r.backtest.changes, perTrade: r.backtest.perTradePct ? { type: 'pct', value: r.backtest.perTradePct } : r.backtest.perTradeUsd ? { type: 'usd', value: r.backtest.perTradeUsd } : null, maxPosts: Math.min(3000, Math.max(400, days * 4)), onDone: (res) => {
         const s = res.summary;
         b.chat.push({ role: 'assistant', at: Date.now(), backtestId: res.id, text: `Backtest over the last ${days} days${res.params.label ? ` (${res.params.label}; the board itself is unchanged)` : ''}: ${s.verdict.text}\n\n${s.trades} trade${s.trades === 1 ? '' : 's'} (${s.wins} won, ${s.losses} lost${s.openAtEnd ? `, ${s.openAtEnd} still open` : ''})${s.postsRead ? `, ${s.postsRead} posts read, ${s.calls} trade calls found` : ''}.` });
         touch(b);

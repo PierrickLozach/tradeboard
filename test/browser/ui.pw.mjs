@@ -516,10 +516,30 @@ try {
     await page.waitForSelector('.modal:has-text("Backtest")');
     await page.click('[data-days] [data-d="7"]');
     await page.fill('[name=startBalance]', '5000');
+    // 10% of the cash per trade by default: the form says what the first trade puts in
+    assert.equal(await page.inputValue('[name=perType]'), 'pct');
+    await page.waitForSelector('.bt-exposure:has-text("First trade: $500 of margin × 2 = $1,000")');
     await page.click('[data-run]');
     await page.waitForSelector('.bt-verdict', { timeout: 60000 });
     const verdict = await page.textContent('.bt-verdict');
     assert.match(verdict, /in 7 days/);
+    assert.ok(await page.isVisible('.bt-period:has-text("10% of the cash per trade")'));
+    assert.ok(await page.isVisible('.bt-stat:has-text("Margin per trade")'));
+    const firstMargin = await page.textContent('.bt-table tbody tr:first-child td:nth-child(2)');
+    assert.match(firstMargin, /\$500/, 'the first trade put 10% of $5,000 in: ' + firstMargin);
+    // re-run: same period, other money settings
+    const period1 = await page.textContent('.bt-period');
+    await page.click('[data-rerun]');
+    await page.waitForSelector('.bt-body .callout:has-text("Re-running")');
+    assert.ok(await page.isVisible('[data-days] .pk-pill.on:has-text("Same period")'));
+    assert.equal(await page.inputValue('[name=startBalance]'), '5000');
+    await page.selectOption('[name=perType]', 'usd');
+    await page.fill('[name=perValue]', '750');
+    await page.click('[data-run]');
+    await page.waitForSelector('.bt-period:has-text("$750 per trade")', { timeout: 60000 });
+    const period2 = await page.textContent('.bt-period');
+    assert.equal(period2.split(' · ')[0], period1.split(' · ')[0], 'the same period');
+    assert.match(await page.textContent('.bt-table tbody tr:first-child td:nth-child(2)'), /\$750/);
     assert.ok(await page.isVisible('.bt-stat:has-text("BTC buy & hold")'));
     assert.ok(await page.isVisible('.bt-table td:has-text("Long BTC")'));
     assert.ok(await page.isVisible('.bt-chart svg path'));

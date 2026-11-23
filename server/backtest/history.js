@@ -136,20 +136,27 @@ function addRange(ranges, from, to) {
 }
 
 // returns { items (oldest first), notes, cost, fetched }
-export async function postHistory(cfg, from, to, { fetchImpl = fetch, x = {}, cacheDir, maxPosts = 400, onProgress = () => {} } = {}) {
+export async function postHistory(cfg, from, to, { fetchImpl = fetch, x = {}, cacheDir, maxPosts = 400, onProgress = () => {}, offline = false } = {}) {
   const notes = [];
   let cost = 0, fetched = 0;
   const kind = cfg.kind;
   let items = [];
   if (kind === 'x') {
     const handles = [...new Set((cfg.handles?.length ? cfg.handles : [cfg.handle]).filter(Boolean))];
-    const src = x.source || (x.bearerToken ? 'xapi' : x.twitterapiKey ? 'twitterapiio' : null);
-    if (!src || (src === 'xapi' && !x.bearerToken) || (src === 'twitterapiio' && !x.twitterapiKey)) throw new HistoryError('Reading past X posts needs an X API bearer token or a twitterapi.io key (Settings → Data sources)');
+    let src = x.source || (x.bearerToken ? 'xapi' : x.twitterapiKey ? 'twitterapiio' : null);
+    if (offline) {
+      // the saved posts of any source will do
+      src = ['xapi', 'twitterapiio'].find((s2) => fs.existsSync(cacheFile(cacheDir, `x-${s2}-${String(handles[0]).toLowerCase()}`))) || src || 'xapi';
+    } else if (!src || (src === 'xapi' && !x.bearerToken) || (src === 'twitterapiio' && !x.twitterapiKey)) throw new HistoryError('Reading past X posts needs an X API bearer token or a twitterapi.io key (Settings → Data sources)');
     for (const h of handles) {
       const key = `x-${src}-${h.toLowerCase()}`;
       const cache = readCache(cacheDir, key);
       const todo = gaps(cache.ranges, from, to);
-      if (todo.length) {
+      if (todo.length && offline) {
+        const missing = todo.reduce((n, [a, b]) => n + (b - a), 0) / 864e5;
+        notes.push(`@${h}: only the posts already downloaded were used (no X request); ${missing >= 1 ? Math.round(missing) + ' day(s)' : Math.round(missing * 24) + ' hour(s)'} of the period had never been downloaded, so posts from then are missing`);
+      } else if (!todo.length && offline) notes.push(`@${h}: posts read from the local copy, no X request`);
+      if (todo.length && !offline) {
         onProgress(`Reading @${h}'s posts from X…`);
         let left = maxPosts;
         for (const [a, b] of todo.reverse()) {
@@ -164,7 +171,7 @@ export async function postHistory(cfg, from, to, { fetchImpl = fetch, x = {}, ca
           if (got.truncated) notes.push(`@${h}: stopped at ${maxPosts} posts (the limit set for this backtest); older posts in the window were not read`);
         }
         if (todo.length && Object.values(cache.posts).some((p) => p.at >= from && p.at <= to) && fetched < Object.values(cache.posts).filter((p) => p.at >= from && p.at <= to).length) notes.push(`@${h}: the rest of the posts came from the local cache, no X cost`);
-      } else notes.push(`@${h}: posts read from the local cache, no X cost`);
+      } else if (!offline) notes.push(`@${h}: posts read from the local cache, no X cost`);
       items.push(...Object.values(cache.posts).filter((p) => p.at >= from && p.at <= to));
     }
     if (!cfg.includeReplies) items = items.filter((i) => !i.isReply || i.selfReply);

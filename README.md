@@ -136,6 +136,10 @@ Public **Telegram channels** (`t.me/<name>`) are read with no key.
    - every trade with the post behind it;
    - the calls the AI found, the ones not followed and why, and how it was computed.
 
+**Money:** set the *starting capital* and how much goes into *each trade*: a % of the cash available at that moment (the default, 10%, so gains and losses compound), a fixed dollar amount, or the board's own amount. The form shows what the first trade puts in at the board's leverage; the result shows the average and largest margin per trade. Only the backtest copy changes; the board keeps its own amount.
+
+**Re-run:** every result has *Re-run…*: same period, other money settings. The posts are already on this computer, the AI's reading of each post is kept on disk (`data/cache/ai-reads.json`, read again only if you change the reading model), and past prices are kept too (`data/cache/history/candles`), so a re-run reads nothing from X, pays nothing to the AI and takes about a second. *Only posts already downloaded* does the same for any period (days never downloaded have no posts, and the result says so).
+
 **What if:** ask the chat "backtest 180 days with 10x on BTC only" and the settings are changed on a copy for that run only; the board keeps its own (the API takes `changes: [{id, config}]`). The result says what was changed.
 
 **Costs:** posts read from X are cached (only the minutes not read yet are fetched again) in `data/cache/history`, so running the same days again is free. The X API costs $0.005 per post (DrProfitCrypto: 33 posts over 30 days ≈ $0.17). The AI reads each post once.
@@ -256,7 +260,7 @@ Put HTTPS in front of it (Cloudflare Tunnel, Caddy…). Sign-in attempts are thr
 ## Tests
 
 ```sh
-npm test                     # 113 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
+npm test                     # 117 unit/integration tests (audit trail, AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
 npm run test:browser:setup   # once: Playwright + Chromium in test/browser
 npm run test:browser         # 23-step end-to-end test of the interface: every picker tab, chat → follow board, a post → paper trade → his close, the audit trail (live), backtests from the button and the chat, dark mode
 ```

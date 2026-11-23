@@ -187,3 +187,115 @@ test('what-if backtest: settings changed on a copy, the board itself untouched',
     assert.equal(bad.status, 400);
   } finally { srv.close(); tb.shutdown(); }
 });
+
+test('per trade as % of the cash: the first trade uses that share of the starting capital, later ones compound', async () => {
+  const { e, dir } = mainEngine();
+  // three long calls in a row on a rising then falling price; each is closed by "his" close before the next
+  const p = flat(240, 100);
+  for (let i = 20; i < 60; i++) p[i] = [i, 100 + (i - 20) * 0.5, 100 + (i - 20) * 0.5, 100 + (i - 20) * 0.5, 100 + (i - 20) * 0.5]; // 100 → 120
+  for (let i = 60; i < 240; i++) p[i] = [i, 120, 120, 120, 120];
+  const H = 36e5;
+  const posts = [
+    { id: 'p1', text: 'Long BTC', at: T0 + 10 * H },
+    { id: 'p2', text: 'Closing BTC', at: T0 + 60 * H },
+    { id: 'p3', text: 'Long BTC again', at: T0 + 80 * H },
+    { id: 'p4', text: 'Closing BTC', at: T0 + 100 * H }
+  ];
+  e.extract = async (item, cfg) => ({ calls: cleanCalls({ calls: /Long BTC/.test(item.text) ? [{ asset: 'BTC', action: 'long', confidence: 0.9 }] : [{ asset: 'BTC', action: 'close', closePct: 100, confidence: 0.9 }] }, cfg) });
+  const board = boardOf({ nodes: [{ id: 's', type: 'signal', config: { kind: 'x', handle: 'trader', mode: 'calls' } }, { id: 't', type: 'trigger', config: { when: 'anytime', mode: 'every' } }, { id: 'a', type: 'action', config: { kind: 'follow', amount: { type: 'pct', value: 10 }, leverage: 2, stopLossPct: 50 } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+  const r = await runBacktest({ board, from: T0, to: T0 + 200 * H, main: e, cacheDir: dir, startBalance: 20000, latencySeconds: 0, loader: loaderFrom({ BTC: series(p) }), postsLoader: async () => ({ items: posts, notes: [], cost: 0, fetched: 0 }) });
+  assert.equal(r.trades.length, 2);
+  assert.equal(r.trades[0].margin, 2000, '10% of $20,000');
+  // the first trade won: the cash grew, so the second trade is 10% of a bigger balance
+  assert.ok(r.trades[0].pnl > 0);
+  const cashAfterFirst = 20000 + r.trades[0].pnl;
+  assert.ok(Math.abs(r.trades[1].margin - Math.floor(cashAfterFirst * 0.1 * 100) / 100) < 0.02, `${r.trades[1].margin} ≈ 10% of ${cashAfterFirst}`);
+  assert.equal(r.summary.avgMargin, Math.round(((r.trades[0].margin + r.trades[1].margin) / 2) * 100) / 100);
+  assert.deepEqual(r.params.perTrade, { type: 'pct', value: 10, fromBoard: true }, 'the board’s own sizing is shown with the result');
+});
+
+test('backtest API: starting capital and per trade (% or $) apply to a copy; the board keeps its $100', async () => {
+  const { createApp } = await import('../server/index.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-bt-api-'));
+  process.env.TB_TEST_HISTORY = '1';
+  const tb = createApp({ dataDir: dir, startEngine: false });
+  delete process.env.TB_TEST_HISTORY;
+  const srv = tb.app.listen(0, '127.0.0.1'); await new Promise((r) => srv.once('listening', r));
+  const B = `http://127.0.0.1:${srv.address().port}`;
+  const j = async (m, p, b) => { const r = await fetch(B + p, { method: m, headers: { 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }); return { status: r.status, body: await r.json() }; };
+  const run = async (b, body) => { const job = (await j('POST', `/api/boards/${b.id}/backtest`, body)).body; let st; for (let i = 0; i < 100; i++) { await new Promise((r) => setTimeout(r, 100)); st = (await j('GET', '/api/backtest-jobs/' + job.id)).body; if (st.status !== 'running') break; } assert.equal(st.status, 'done', st.error); return (await j('GET', '/api/backtests/' + st.resultId)).body; };
+  try {
+    const b = (await j('POST', '/api/boards', {})).body;
+    await j('PUT', `/api/boards/${b.id}/graph`, { nodes: [{ id: 's', type: 'signal', config: { kind: 'price', asset: 'BTC', op: 'below', value: 70000 } }, { id: 't', type: 'trigger', config: { when: 'anytime' } }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'long', leverage: 10, amount: { type: 'usd', value: 100 }, stopLossPct: 5 } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+    const pct = await run(b, { days: 3, startBalance: 10000, perTrade: { type: 'pct', value: 25 } });
+    assert.equal(pct.trades[0].margin, 2500, '25% of $10,000');
+    assert.equal(pct.params.label, '');
+    assert.deepEqual(pct.params.perTrade, { type: 'pct', value: 25 });
+    const usd = await run(b, { days: 3, startBalance: 50000, perTrade: { type: 'usd', value: 1500 } });
+    assert.equal(usd.trades[0].margin, 1500);
+    assert.equal(usd.params.startBalance, 50000);
+    const same = await run(b, { days: 3, startBalance: 10000 });
+    assert.equal(same.trades[0].margin, 100, 'without a per-trade setting: the board’s own amount');
+    assert.equal(same.params.perTrade.fromBoard, true);
+    const after = (await j('GET', '/api/boards/' + b.id)).body;
+    assert.deepEqual(after.nodes.find((n) => n.id === 'a').config.amount, { type: 'usd', value: 100 }, 'the board itself keeps $100');
+    assert.equal((await j('POST', `/api/boards/${b.id}/backtest`, { days: 3, perTrade: { type: 'pct', value: 150 } })).status, 400);
+    assert.equal((await j('POST', `/api/boards/${b.id}/backtest`, { days: 3, perTrade: { type: 'usd', value: 0 } })).status, 400);
+  } finally { srv.close(); tb.shutdown(); }
+});
+
+test('re-run without re-reading: the AI readings survive a restart; offline uses only the saved posts, makes no X request, and says which days are missing', async () => {
+  const { postHistory } = await import('../server/backtest/history.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-reads-'));
+  const readsFile = path.join(dir, 'cache', 'ai-reads.json');
+  // a fake OpenAI-compatible provider that counts the AI calls
+  let aiCalls = 0;
+  const fetchImpl = async (url) => { if (String(url).includes('/chat/completions')) { aiCalls++; return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ calls: [{ asset: 'BTC', action: 'long', confidence: 0.9 }], reason: 'long' }) } }] })); } return new Response('{}'); };
+  const mk = () => { const store = new Store(dir); if (!store.data.providers.length) { store.data.providers.push({ id: 'ai1', name: 'Test', type: 'openai', model: 'm1', config: {}, secrets: new SecretBox(dir).seal({ apiKey: 'k' }) }); store.data.settings.defaultProviderId = 'ai1'; } return new Engine({ store, box: new SecretBox(dir), market: {}, fetchImpl, readsFile }); };
+  const item = { id: 'x1', text: 'Long BTC here', at: T0 };
+  const cfg = { mode: 'calls', assets: ['BTC'] };
+  const e1 = mk();
+  assert.equal(e1.readingKnown(item, cfg), false);
+  await e1.extract(item, cfg);
+  assert.equal(aiCalls, 1);
+  e1.saveReads();
+  e1.store.flush();
+  const e2 = mk(); // after a restart
+  assert.equal(e2.readingKnown(item, cfg), true, 'the reading came back from disk');
+  const v = await e2.extract(item, cfg);
+  assert.equal(aiCalls, 1, 'not read again');
+  assert.equal(v.calls[0].action, 'long');
+  // another reading model: read again
+  e2.store.data.providers[0].model = 'm2';
+  assert.equal(e2.readingKnown(item, cfg), false, 'switching models reads the posts again');
+
+  // posts saved for 10 days; an offline run over 12 days: no request, a note about the 2 missing days
+  const cacheDir = path.join(dir, 'history');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const D = 864e5;
+  fs.writeFileSync(path.join(cacheDir, 'x-xapi-trader.json'), JSON.stringify({ posts: { x1: { id: 'x1', text: 'Long BTC', at: T0 + 2 * D, author: '@trader' }, x2: { id: 'x2', text: 'Close', at: T0 + 5 * D, author: '@trader' } }, ranges: [[T0, T0 + 10 * D]] }));
+  let xCalls = 0;
+  const noNet = async () => { xCalls++; throw new Error('no network in this test'); };
+  const r = await postHistory({ kind: 'x', handle: 'trader', mode: 'calls' }, T0, T0 + 12 * D, { fetchImpl: noNet, x: {}, cacheDir, offline: true });
+  assert.equal(xCalls, 0, 'no X request');
+  assert.deepEqual(r.items.map((x) => x.id), ['x1', 'x2']);
+  assert.ok(r.notes.some((n) => /only the posts already downloaded.*2 day\(s\).*missing/.test(n)), r.notes.join(' / '));
+  assert.equal(r.cost, 0);
+  // online, the same request would need a key
+  await assert.rejects(postHistory({ kind: 'x', handle: 'trader', mode: 'calls' }, T0, T0 + 12 * D, { fetchImpl: noNet, x: {}, cacheDir }), /needs an X API bearer token/);
+});
+
+test('candles are kept on disk: the same request is not downloaded twice', async () => {
+  const { diskCandles } = await import('../server/backtest/index.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-candles-'));
+  let calls = 0;
+  const loader = async (a, from, to, tf) => { calls++; return { candles: [{ t: from, o: 1, h: 2, l: 0.5, c: 1.5 }], source: 'test', tf }; };
+  const c = diskCandles(loader, dir);
+  const a = { market: 'crypto', symbol: 'BTC' };
+  const r1 = await c(a, T0, T0 + 36e5, '1h', {});
+  const r2 = await diskCandles(loader, dir)(a, T0, T0 + 36e5, '1h', {}); // another run, after a restart
+  assert.equal(calls, 1);
+  assert.deepEqual(r2, r1);
+  await c(a, T0, T0 + 72e5, '1h', {});
+  assert.equal(calls, 2, 'another period is downloaded');
+});

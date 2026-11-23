@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 // The engine: every tick, for each board that is ON, check its signals, fire triggers,
 // run actions, then watch open positions (stop loss, take profit steps, trailing stop,
 // paper liquidation).
@@ -15,10 +17,44 @@ export const PAPER_ACCOUNT = { id: 'paper', name: 'Paper trading', platform: 'pa
 const HOLD_MS = 60 * 60 * 1000; // a matching post counts as "true" for an hour when combined with other signals
 
 export class Engine {
-  constructor({ store, box, market, catalog = null, emit = () => {}, fetchImpl = fetch, now = () => Date.now() }) {
+  constructor({ store, box, market, catalog = null, emit = () => {}, fetchImpl = fetch, now = () => Date.now(), readsFile = null }) {
     this.store = store; this.box = box; this.market = market; this.catalog = catalog; this.emit = emit; this.fetch = fetchImpl; this.now = now;
     this.brokers = new Map(); this.verdicts = new Map(); this.aiMeta = new Map(); this.busy = new Set(); this.timer = null; this.lastSync = 0;
+    // the AI's reading of each post is kept on disk, so a backtest run again (even after a restart) does not pay to read it again
+    this.readsFile = readsFile;
+    if (readsFile) {
+      try {
+        const j = JSON.parse(fs.readFileSync(readsFile, 'utf8'));
+        for (const [k, e] of Object.entries(j.entries || {})) { this.verdicts.set(k, e.v); if (e.m) this.aiMeta.set(k, e.m); }
+      } catch {}
+    }
   }
+  static READS_MAX = 20000;
+  #remember(key, v, meta) {
+    this.verdicts.delete(key); this.verdicts.set(key, v);
+    if (meta) { this.aiMeta.delete(key); this.aiMeta.set(key, meta); }
+    while (this.verdicts.size > Engine.READS_MAX) { const k = this.verdicts.keys().next().value; this.verdicts.delete(k); this.aiMeta.delete(k); }
+    if (!this.readsFile) return;
+    clearTimeout(this.readsTimer);
+    this.readsTimer = setTimeout(() => this.saveReads(), 2000);
+    this.readsTimer.unref?.();
+  }
+  saveReads() {
+    if (!this.readsFile) return;
+    clearTimeout(this.readsTimer);
+    const entries = {};
+    for (const [k, v] of this.verdicts) { const m = this.aiMeta.get(k); entries[k] = m ? { v, m: { provider: m.provider, model: m.model, usage: m.usage, readMs: m.readMs, droppedByFilters: m.droppedByFilters } } : { v }; }
+    try {
+      fs.mkdirSync(path.dirname(this.readsFile), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(this.readsFile + '.tmp', JSON.stringify({ v: 1, entries }), { mode: 0o600 });
+      fs.renameSync(this.readsFile + '.tmp', this.readsFile);
+    } catch (e) { console.error('[engine] cannot save the AI readings:', e.message); }
+  }
+  // the reading model is part of the key: switching models reads the posts again
+  readModel() { const p = this.provider(this.settings.judgeProviderId); return p ? `${p.type}:${p.model}` : ''; }
+  judgeKey(statement, item) { return crypto.createHash('sha1').update(this.readModel() + '\u0000' + statement + '\u0000' + item.id + item.text).digest('hex'); }
+  callsKey(item, cfg = {}) { return crypto.createHash('sha1').update(this.readModel() + '\u0000calls\u0000' + JSON.stringify([cfg.assets || [], cfg.sides || [], cfg.minConfidence]) + item.id + item.text).digest('hex'); }
+  readingKnown(item, cfg) { return this.verdicts.has(cfg.mode === 'calls' ? this.callsKey(item, cfg) : this.judgeKey(cfg.statement, item)); }
   get db() { return this.store.data; }
   get settings() { return this.db.settings; }
 
@@ -30,7 +66,7 @@ export class Engine {
     };
     this.timer = setTimeout(loop, 1000);
   }
-  stop() { clearTimeout(this.timer); this.timer = null; }
+  stop() { clearTimeout(this.timer); this.timer = null; this.saveReads(); }
 
   async tick() {
     for (const b of this.db.boards.filter((x) => x.status === 'on')) await this.runBoard(b).catch((e) => this.log(b, 'error', 'Board error', e.message));
@@ -62,7 +98,7 @@ export class Engine {
   forgetBroker(id) { for (const k of this.brokers.keys()) if (k.startsWith(id + ':')) this.brokers.delete(k); }
 
   async judge(statement, item) {
-    const key = crypto.createHash('sha1').update(statement + '\u0000' + item.id + item.text).digest('hex');
+    const key = this.judgeKey(statement, item);
     if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `AI: ${v.match ? 'the post says it' : 'the post does not say it'}${bt ? '' : ' (already read)'}`, text: v.reason, data: { purpose: 'statement', statement, post: aiPost(item), cached: true, verdict: v, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading posts needs an AI provider (Settings → AI providers)');
@@ -73,16 +109,14 @@ export class Engine {
     catch (e) { trace({ type: 'ai', level: 'error', title: 'AI read failed', text: e.message, ms: Date.now() - t0, data: { purpose: 'statement', provider: p.type, model: p.model, statement, post: aiPost(item), error: e.message } }); throw e; }
     const j = parseJson(r.text);
     const v = { match: j.match === true || j.match === 'true', reason: String(j.reason || '').slice(0, 300) };
-    this.aiMeta.set(key, { provider: p.type, model: p.model, usage: usageOf(r.usage), readMs: Date.now() - t0, answer: r.text });
-    if (this.aiMeta.size > 2000) this.aiMeta.delete(this.aiMeta.keys().next().value);
+    const meta = { provider: p.type, model: p.model, usage: usageOf(r.usage), readMs: Date.now() - t0, answer: r.text };
     trace({ type: 'ai', level: 'info', title: `AI: ${v.match ? 'the post says it' : 'the post does not say it'}`, text: v.reason, ms: Date.now() - t0, data: { purpose: 'statement', provider: p.type, model: p.model, usage: usageOf(r.usage), statement, post: aiPost(item), prompt, answer: r.text, verdict: v } });
-    this.verdicts.set(key, v);
-    if (this.verdicts.size > 2000) this.verdicts.delete(this.verdicts.keys().next().value);
+    this.#remember(key, v, meta);
     return v;
   }
   // An AI reads one post and returns the trade calls in it (cached per post)
   async extract(item, cfg = {}) {
-    const key = crypto.createHash('sha1').update('calls\u0000' + JSON.stringify([cfg.assets || [], cfg.sides || [], cfg.minConfidence]) + item.id + item.text).digest('hex');
+    const key = this.callsKey(item, cfg);
     if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `${v.calls.length ? `AI found ${v.calls.length} trade call${v.calls.length > 1 ? 's' : ''}` : 'AI: no trade call'}${bt ? '' : ' (already read)'}`, text: v.calls.length ? v.calls.map(describeCall).join(' + ') : v.reason, data: { purpose: 'calls', post: aiPost(item), cached: true, kept: v.calls, reason: v.reason, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading trade calls needs an AI provider (Settings → AI providers)');
@@ -99,11 +133,9 @@ export class Engine {
     }
     const v = { calls: cleanCalls(j, cfg), reason: String(j.reason || '').slice(0, 300) };
     const raw = Array.isArray(j?.calls) ? j.calls.length : 0;
-    this.aiMeta.set(key, { provider: p.type, model: p.model, usage: usageOf(r.usage), readMs: Date.now() - t0, answer: r.text, droppedByFilters: Math.max(0, raw - v.calls.length) });
-    if (this.aiMeta.size > 2000) this.aiMeta.delete(this.aiMeta.keys().next().value);
+    const meta = { provider: p.type, model: p.model, usage: usageOf(r.usage), readMs: Date.now() - t0, answer: r.text, droppedByFilters: Math.max(0, raw - v.calls.length) };
     trace({ type: 'ai', level: 'info', title: v.calls.length ? `AI found ${v.calls.length} trade call${v.calls.length > 1 ? 's' : ''}` : 'AI: no trade call', text: v.calls.length ? v.calls.map(describeCall).join(' + ') : v.reason, ms: Date.now() - t0, data: { purpose: 'calls', provider: p.type, model: p.model, usage: usageOf(r.usage), post: aiPost(item), filters: { assets: cfg.assets, sides: cfg.sides, minConfidence: cfg.minConfidence ?? 0.7 }, prompt, answer: r.text, kept: v.calls, droppedByFilters: Math.max(0, raw - v.calls.length), reason: v.reason } });
-    this.verdicts.set(key, v);
-    if (this.verdicts.size > 2000) this.verdicts.delete(this.verdicts.keys().next().value);
+    this.#remember(key, v, meta);
     return v;
   }
   xSource() {

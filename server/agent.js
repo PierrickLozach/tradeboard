@@ -69,7 +69,7 @@ How to work:
 - Do not turn the board on unless the user asks; when they ask, set "status":"on" (or "off" to stop it).
 - Plain, direct English (or the user's language). No markdown headings. Short paragraphs.
 
-BACKTEST: when the user asks to backtest, to test the strategy on past data, or how it would have done over the last N days/weeks/months, set "backtest":{"days":N} (default 30, max 365; "startBalance" optional). The app replays the board over that period with the real past posts and exchange prices, on paper money, and posts the result in the chat. You can build or change the board and ask for a backtest in the same answer. Do not invent results: say it is running.
+BACKTEST: when the user asks to backtest, to test the strategy on past data, or how it would have done over the last N days/weeks/months, set "backtest":{"days":N} (default 30, max 365; optional: "startBalance" = starting capital in dollars, "perTradePct" = % of the available cash put into each trade, or "perTradeUsd" = a fixed dollar amount per trade; without them the board's own amount per trade is used). The app replays the board over that period with the real past posts and exchange prices, on paper money, and posts the result in the chat. You can build or change the board and ask for a backtest in the same answer. Do not invent results: say it is running.
 To test OTHER settings than the board's ("backtest with 10x", "what if only BTC", "with a 3% stop") WITHOUT changing the board, keep "board": null and put the differences in "backtest":{"days":180,"changes":[{"id":"<block id from the current board>","config":{only the fields that change}}]}. Examples: leverage → the action {"leverage":10}; only some coins in a trade-calls signal → the signal {"assets":["BTC"]}; a stop → the action {"stopLossPct":3}. Change the board itself only when the user asks to change it.
 
 Answer with ONE JSON object only:
@@ -141,7 +141,7 @@ Current board: ${boardForAI(board)}`;
     }
   }
   if (out.status === 'on' || out.status === 'off') result.status = out.status;
-  if (out.backtest && typeof out.backtest === 'object') result.backtest = { days: Number(out.backtest.days) || 30, startBalance: Number(out.backtest.startBalance) || undefined, changes: Array.isArray(out.backtest.changes) ? out.backtest.changes : undefined };
+  if (out.backtest && typeof out.backtest === 'object') result.backtest = { days: Number(out.backtest.days) || 30, startBalance: Number(out.backtest.startBalance) || undefined, perTradePct: Number(out.backtest.perTradePct) || undefined, perTradeUsd: Number(out.backtest.perTradeUsd) || undefined, changes: Array.isArray(out.backtest.changes) ? out.backtest.changes : undefined };
   const xs = engine.xSource();
   if (result.changed && board.nodes.some((n) => n.type === 'signal' && n.config.kind === 'x') && !xs.bearerToken && !xs.twitterapiKey && !xs.rssTemplate) {
     result.reply += '\n\nTo read his posts, the board needs an X source: Settings → Data sources (X API bearer token, or a twitterapi.io key).';

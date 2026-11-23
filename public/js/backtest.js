@@ -24,20 +24,58 @@ export function openBacktest(board, S, resultId) {
 }
 
 function needsX(board) { return board.nodes.some((n) => n.type === 'signal' && n.config.kind === 'x'); }
-function formHtml(board) {
+const fmtWhen = (t) => new Date(t).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+// prev: the parameters of an earlier result, to run the same period again with other money settings
+function formHtml(board, prev = null) {
   const x = needsX(board);
-  return `<p class="muted">Replays this board over a past period with the same rules: ${x ? 'the posts published at the time are read by your AI, ' : ''}orders are filled at the exchange prices of that moment, stops and targets are checked on every candle, on paper money. Nothing is traded.</p>
-    <div class="field"><span>Period</span><div class="pk-pills" data-days>${DAYS.map(([d, l]) => `<button type="button" class="pk-pill ${d === 30 ? 'on' : ''}" data-d="${d}">${l}</button>`).join('')}<button type="button" class="pk-pill" data-d="custom">Dates…</button></div></div>
+  return `${prev ? `<div class="callout blue">Re-running <b>${fmtWhen(prev.from)} → ${fmtWhen(prev.to)}</b>${prev.label ? ` with ${esc(prev.label)}` : ''}: the same posts${x ? ', already downloaded,' : ''} and the AI’s earlier readings are used again, so ${x ? 'nothing is read from X and ' : ''}nothing is paid twice. Change the money settings below.</div>` : `<p class="muted">Replays this board over a past period with the same rules: ${x ? 'the posts published at the time are read by your AI, ' : ''}orders are filled at the exchange prices of that moment, stops and targets are checked on every candle, on paper money. Nothing is traded.</p>`}
+    <div class="field"><span>Period</span><div class="pk-pills" data-days>${prev ? '<button type="button" class="pk-pill on" data-d="same">Same period</button>' : ''}${DAYS.map(([d, l]) => `<button type="button" class="pk-pill ${d === 30 && !prev ? 'on' : ''}" data-d="${d}">${l}</button>`).join('')}<button type="button" class="pk-pill" data-d="custom">Dates…</button></div></div>
     <div class="grid2 bt-dates" hidden><label class="field"><span>From</span><input type="date" name="from"></label><label class="field"><span>To</span><input type="date" name="to"></label></div>
+    <div class="grid3 bt-money">
+      <label class="field"><span>Starting capital ($)</span><input name="startBalance" type="number" value="10000" min="100" step="100"></label>
+      <label class="field"><span>Put into each trade</span><span class="bt-per"><input name="perValue" type="number" value="10" min="0.1" step="0.1" aria-label="Amount per trade"><select name="perType" aria-label="Unit"><option value="pct" selected>% of the cash</option><option value="usd">dollars</option><option value="board">as on the board</option></select></span></label>
+      <div class="bt-exposure muted" aria-live="polite"></div>
+    </div>
     <div class="grid3">
-      <label class="field"><span>Starting balance ($)</span><input name="startBalance" type="number" value="10000" min="100"></label>
       <label class="field"><span>Reaction time after a post (s)</span><input name="latencySeconds" type="number" min="0" placeholder="automatic"><span class="hint">Empty: half the check interval plus 30 s (with checks every 5 min, 180 s), as live.</span></label>
+      ${x ? `<label class="check bt-offline"><input type="checkbox" name="offline" ${prev ? 'checked' : ''}> Only posts already downloaded <span class="hint">No X request at all; days never downloaded have no posts.</span></label>` : ''}
       <label class="field"><span>Read at most (posts)</span><input name="maxPosts" type="number" value="400" min="10"><span class="hint">${x ? 'X API: $0.005 per post read (≤ $2 for 400). Posts already read are kept, so a second run over the same days is free.' : 'Posts and articles to read in the period.'}</span></label>
     </div>
     <div class="bt-actions"><button class="btn primary" data-run>Run the backtest</button></div>`;
 }
-function wireForm(el, board) {
-  let days = 30;
+// the board's own amount per trade and leverage, for the form and its explanation
+function boardSizing(board) {
+  const a = board.nodes.find((n) => n.type === 'action' && (n.config.kind === 'follow' || (n.config.kind === 'trade' && n.config.side !== 'sell')));
+  if (!a) return null;
+  const spot = a.config.kind === 'follow' ? a.config.instrument === 'spot' : ['buy', 'sell'].includes(a.config.side);
+  return { amount: a.config.amount, leverage: spot ? 1 : Number(a.config.leverage) || 1, asset: a.config.kind === 'follow' ? (board.nodes.find((n) => n.type === 'signal' && n.config.assets?.length)?.config.assets[0] || 'the coin') : a.config.asset };
+}
+function wireForm(el, board, prev = null) {
+  let days = prev ? 'same' : 30;
+  const sz = boardSizing(board);
+  const per = el.querySelector('[name=perType]'), val = el.querySelector('[name=perValue]'), cap = el.querySelector('[name=startBalance]'), out = el.querySelector('.bt-exposure');
+  if (sz) per.querySelector('[value=board]').textContent = `as on the board (${sz.amount.type === 'pct' ? sz.amount.value + '% of the cash' : money(sz.amount.value, 0)})`;
+  else per.querySelector('[value=board]').remove();
+  const explain = () => {
+    const c = Number(cap.value) || 0, v = Number(val.value) || 0, t = per.value;
+    val.disabled = t === 'board';
+    val.closest('.bt-per').classList.toggle('off', t === 'board');
+    const amt = t === 'board' ? sz?.amount : { type: t, value: v };
+    if (!amt || !c) { out.textContent = ''; return; }
+    const first = amt.type === 'pct' ? (c * amt.value) / 100 : amt.value;
+    const lev = sz?.leverage || 1;
+    const share = c ? (first / c) * 100 : 0;
+    out.innerHTML = `First trade: <b>${money(first, 0)}</b> of margin${lev > 1 ? ` × ${lev} = <b>${money(first * lev, 0)}</b> of ${esc(sz.asset)}` : ''} (${share.toFixed(share < 1 ? 2 : 0)}% of the capital).${amt.type === 'pct' ? ' Later trades use that share of the cash left at the time, so gains and losses compound.' : ' Every trade uses that amount, while the cash lasts.'}${first > c ? ' <span class="down">More than the capital: trades will be refused.</span>' : lev > 1 && amt.type === 'pct' && amt.value * lev >= 100 ? ` <span class="down">At ${lev}×, a ${(100 / lev).toFixed(0)}% move against a trade wipes out its margin.</span>` : ''}`;
+  };
+  if (prev) {
+    cap.value = prev.startBalance;
+    const pt = prev.perTrade;
+    if (pt && !pt.fromBoard) { per.value = pt.type; val.value = pt.value; } else if (pt?.fromBoard && sz) per.value = 'board';
+    const lat = el.querySelector('[name=latencySeconds]'); if (lat && prev.latencySeconds != null) lat.value = prev.latencySeconds;
+    const mp = el.querySelector('[name=maxPosts]'); if (mp && prev.maxPosts) mp.value = prev.maxPosts;
+  }
+  for (const x of [per, val, cap]) x.addEventListener('input', explain);
+  explain();
   const pills = el.querySelector('[data-days]');
   pills.addEventListener('click', (e) => {
     const b = e.target.closest('[data-d]'); if (!b) return;
@@ -48,9 +86,18 @@ function wireForm(el, board) {
   el.querySelector('[data-run]').addEventListener('click', async () => {
     const v = (n) => el.querySelector(`[name=${n}]`).value;
     const body = { startBalance: Number(v('startBalance')), maxPosts: Number(v('maxPosts')) };
+    if (!(body.startBalance >= 100)) return toast('Starting capital: at least $100', true);
+    if (v('perType') !== 'board') {
+      const amt = Number(v('perValue'));
+      if (!(amt > 0)) return toast('Put into each trade: give an amount above 0', true);
+      if (v('perType') === 'pct' && amt > 100) return toast('At most 100% of the cash per trade', true);
+      body.perTrade = { type: v('perType'), value: amt };
+    }
     if (v('latencySeconds') !== '') body.latencySeconds = Number(v('latencySeconds'));
-    if (days === 'custom') { if (!v('from')) return toast('Pick the start date', true); body.from = v('from') + 'T00:00:00'; if (v('to')) body.to = v('to') + 'T23:59:59'; }
+    if (days === 'same') { body.from = prev.from; body.to = prev.to; if (prev.changes) body.changes = prev.changes; }
+    else if (days === 'custom') { if (!v('from')) return toast('Pick the start date', true); body.from = v('from') + 'T00:00:00'; if (v('to')) body.to = v('to') + 'T23:59:59'; }
     else body.days = Number(days);
+    if (el.querySelector('[name=offline]')?.checked) body.offline = true;
     try {
       const job = await api(`/api/boards/${board.id}/backtest`, { method: 'POST', body });
       current.jobId = job.id;
@@ -87,7 +134,7 @@ async function showResult(el, id) {
   const stat = (label, value, cls = '') => `<div class="bt-stat"><span>${esc(label)}</span><b class="${cls}">${value}</b></div>`;
   body.innerHTML = `
     <div class="bt-verdict ${s.verdict.tone}">${esc(s.verdict.text)}</div>
-    ${p.label ? `<div class="callout blue">Tested with: <b>${esc(p.label)}</b>. The board itself was not changed.</div>` : ''}<div class="muted bt-period">${new Date(p.from).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} → ${new Date(p.to).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} · start ${money(p.startBalance, 0)} · reaction ${p.latencySeconds} s · ${esc(p.timeframe)} candles</div>
+    ${p.label ? `<div class="callout blue">Tested with: <b>${esc(p.label)}</b>. The board itself was not changed.</div>` : ''}<div class="muted bt-period">${new Date(p.from).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} → ${new Date(p.to).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} · start ${money(p.startBalance, 0)}${p.perTrade ? ` · ${p.perTrade.type === 'pct' ? `${p.perTrade.value}% of the cash` : money(p.perTrade.value, 0)} per trade${p.perTrade.fromBoard ? ' (board)' : ''}` : ''} · reaction ${p.latencySeconds} s${p.readsReused || p.readsNew ? ` · AI ${p.readsNew ? `${p.readsNew} read, ` : ''}${p.readsReused} reused` : ''}${p.offline ? ' · no X request' : ''} · ${esc(p.timeframe)} candles</div>
     <div class="bt-stats">
       ${stat('Profit / loss', `${sign(s.pnl)}${money(Math.abs(s.pnl), 2)}`, s.pnl >= 0 ? 'up' : 'down')}
       ${stat('Return', pct(s.returnPct), s.returnPct >= 0 ? 'up' : 'down')}
@@ -96,6 +143,7 @@ async function showResult(el, id) {
       ${stat('Win rate', s.winRate == null ? '—' : s.winRate + '%')}
       ${stat('Avg win / loss', `${s.avgWin == null ? '—' : money(s.avgWin, 2)} / ${s.avgLoss == null ? '—' : '−' + money(Math.abs(s.avgLoss), 2)}`)}
       ${stat('Profit factor', s.profitFactor == null ? '—' : s.profitFactor)}
+      ${s.avgMargin != null ? stat('Margin per trade', `${money(s.avgMargin, 0)} <small>average · largest ${money(s.maxMargin, 0)}</small>`) : ''}
       ${stat('Worst drawdown', s.maxDrawdownPct ? '−' + s.maxDrawdownPct + '%' : '0%', s.maxDrawdownPct > 10 ? 'down' : '')}
       ${s.postsRead ? stat('Posts read', `${s.postsRead} <small>${s.calls} calls · ${s.skipped} not followed</small>`) : ''}
       ${s.liquidations ? stat('Liquidations', s.liquidations, 'down') : ''}
@@ -111,8 +159,9 @@ async function showResult(el, id) {
     ${r.calls.length ? `<details class="bt-more"><summary>Trade calls the AI found (${r.calls.length})</summary>${r.calls.map((c) => `<div class="bt-line"><span class="muted">${when(c.at)}</span> <b>${esc(c.text)}</b>${c.post ? ` — “${esc(c.post.text.slice(0, 160))}”${c.post.url ? ` <a href="${esc(c.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}` : ''}</div>`).join('')}</details>` : ''}
     ${r.skipped.length ? `<details class="bt-more"><summary>Not followed, and why (${r.skipped.length})</summary>${r.skipped.map((c) => `<div class="bt-line"><span class="muted">${when(c.at)}</span> ${esc(c.text)}</div>`).join('')}</details>` : ''}
     <details class="bt-more" open><summary>How this was computed</summary><ul class="bt-notes">${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul><p class="muted">Past results do not predict future ones. A backtest cannot see slippage on fast moves, exchange outages or posts deleted since.</p></details>
-    <div class="bt-actions"><button class="btn" data-again>New backtest</button>${r.auditCount ? `<button class="btn" data-bt-audit>Audit trail (${r.auditCount} events)</button>` : ''}</div>`;
+    <div class="bt-actions"><button class="btn primary" data-rerun title="Same period, posts and AI readings; change the money settings">Re-run…</button><button class="btn" data-again>New backtest</button>${r.auditCount ? `<button class="btn" data-bt-audit>Audit trail (${r.auditCount} events)</button>` : ''}</div>`;
   body.querySelector('[data-again]').addEventListener('click', () => { body.innerHTML = formHtml(current.board); wireForm(el, current.board); });
+  body.querySelector('[data-rerun]').addEventListener('click', () => { body.innerHTML = formHtml(current.board, p); wireForm(el, current.board, p); body.scrollIntoView?.({ block: 'start' }); });
   body.querySelector('[data-bt-audit]')?.addEventListener('click', () => openAudit({ board: current.board, backtest: { id: r.id, title: `${Math.round(p.days)} days${p.label ? ' · ' + p.label : ''}` }, level: 'info' }));
   loadHistory(el, current.board);
 }

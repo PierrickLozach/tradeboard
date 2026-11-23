@@ -1,6 +1,8 @@
 // Backtest: replays a board over a past window with the live engine itself, on a simulated
 // clock, historical prices and the posts published at the time, with paper money.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Engine, PAPER_ACCOUNT } from '../engine.js';
 import { emptyDb } from '../store.js';
 import { resolveAsset } from '../market/index.js';
@@ -15,9 +17,9 @@ export const baseTimeframe = (spanMs) => (spanMs <= 2.5 * 864e5 ? '1m' : spanMs 
 
 // ------------------------------------------------------------------ market at a simulated time
 export class HistoricalMarket {
-  constructor({ from, to, baseTf, fetchImpl = fetch, preferExchange = 'binance', loader = candleHistory }) {
+  constructor({ from, to, baseTf, fetchImpl = fetch, preferExchange = 'binance', loader = candleHistory, minuteLoader }) {
     Object.assign(this, { from, to, baseTf, fetchImpl, preferExchange, loader });
-    this.minuteLoader = loader === candleHistory ? candleHistory : null;
+    this.minuteLoader = minuteLoader !== undefined ? minuteLoader : loader === candleHistory ? candleHistory : null;
     this.now = from;
     this.series = new Map(); // key -> Promise<{candles, source, tf}>
     this.ready = new Map(); // key -> resolved
@@ -143,7 +145,7 @@ class TimeCatalog {
 }
 
 // ------------------------------------------------------------------ the run
-export async function runBacktest({ board, days = 30, from, to, startBalance = 10000, latencySeconds, maxPosts = 400, label = '', main, cacheDir, fetchImpl = fetch, onProgress = () => {}, loader, postsLoader = postHistory, oddsLoader = oddsHistory }) {
+export async function runBacktest({ board, days = 30, from, to, startBalance = 10000, latencySeconds, maxPosts = 400, label = '', perTrade = null, offline = false, changes = null, main, cacheDir, fetchImpl = fetch, onProgress = () => {}, loader, postsLoader = postHistory, oddsLoader = oddsHistory }) {
   latencySeconds = latencySeconds ?? defaultLatency(board, main.settings);
   to = Math.min(Number(to) || Date.now(), Date.now());
   from = Number(from) || to - Math.max(1, Number(days) || 30) * 864e5;
@@ -167,7 +169,10 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
   if (!b.nodes.some((n) => n.type === 'action')) throw new HistoryError('The board has no action to test');
 
   const clock = { t: from };
-  const market = new HistoricalMarket({ from, to, baseTf, fetchImpl, preferExchange: main.settings.marketExchange, loader: loader || candleHistory });
+  // past prices do not change: kept on disk, so running the same period again downloads nothing
+  const real = loader || candleHistory;
+  const saved = cacheDir ? diskCandles(real, path.join(cacheDir, 'candles')) : real;
+  const market = new HistoricalMarket({ from, to, baseTf, fetchImpl, preferExchange: main.settings.marketExchange, loader: saved, minuteLoader: real === candleHistory ? saved : null });
   const db = emptyDb();
   db.settings = { ...structuredClone(main.settings), liveTrading: false, secrets: {} };
   db.boards = [b];
@@ -189,7 +194,7 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
     const c = s.config;
     progress(`Collecting what “${s.title}” saw`, 0.05 + (0.25 * i) / Math.max(1, signals.length));
     if (TEXT.includes(c.kind)) {
-      const h = await postsLoader(c, from, to, { fetchImpl, x: main.xSource(), cacheDir, maxPosts, onProgress: (m) => progress(m, 0.1) });
+      const h = await postsLoader(c, from, to, { fetchImpl, x: main.xSource(), cacheDir, maxPosts, offline, onProgress: (m) => progress(m, 0.1) });
       posts.set(s.id, h.items);
       notes.push(...h.notes);
       xCost += h.cost; postsFetched += h.fetched;
@@ -225,11 +230,18 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
     const items = (posts.get(s.id) || []).filter((it) => !c.keywords?.length || c.keywords.every((k) => String(k).toLowerCase().split('|').some((x) => it.text.toLowerCase().includes(x.trim()))));
     for (const it of items) toRead.push(c.mode === 'calls' ? () => main.extract(it, c) : c.statement ? () => main.judge(c.statement, it) : null);
   }
+  let reused = 0, fresh = 0;
+  for (const s of signals) {
+    const c = s.config;
+    if (!(c.mode === 'calls' || c.statement)) continue;
+    for (const it of posts.get(s.id) || []) { if (main.readingKnown?.(it, c)) reused++; else fresh++; }
+  }
   const jobs = toRead.filter(Boolean);
   let done = 0, aiErrors = 0;
-  const worker = async () => { while (jobs.length) { const j = jobs.shift(); try { await withTrace({ silent: true }, j); } catch { aiErrors++; } done++; progress(`The AI is reading the posts (${done}/${toRead.filter(Boolean).length})`, 0.3 + 0.4 * (done / Math.max(1, toRead.filter(Boolean).length))); } };
+  const worker = async () => { while (jobs.length) { const j = jobs.shift(); try { await withTrace({ silent: true }, j); } catch { aiErrors++; } done++; progress(fresh ? `The AI is reading the posts (${done}/${toRead.filter(Boolean).length}${reused ? `, ${reused} read before` : ''})` : `Reusing the AI’s earlier readings (${done}/${toRead.filter(Boolean).length})`, 0.3 + 0.4 * (done / Math.max(1, toRead.filter(Boolean).length))); } };
   if (jobs.length) await Promise.all(Array.from({ length: 4 }, worker));
   if (aiErrors) notes.push(`The AI could not read ${aiErrors} post(s); they count as no call`);
+  if (reused + fresh) notes.push(fresh ? `AI: ${fresh} post(s) read now${reused ? `, ${reused} reading(s) reused from earlier runs` : ''}` : `AI: all ${reused} reading(s) reused from earlier runs, nothing read again`);
 
   // the replay answers from memory: same signals code, posts published up to the simulated time
   const ctx = {
@@ -307,6 +319,7 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
     wins: wins.length, losses: losses.length, winRate: trades.length ? round2((wins.length / trades.length) * 100) : null,
     avgWin: wins.length ? round2(wins.reduce((s, t) => s + t.pnl, 0) / wins.length) : null, avgLoss: losses.length ? round2(losses.reduce((s, t) => s + t.pnl, 0) / losses.length) : null,
     profitFactor: losses.reduce((s, t) => s - t.pnl, 0) > 0 ? round2(wins.reduce((s, t) => s + t.pnl, 0) / losses.reduce((s, t) => s - t.pnl, 0)) : wins.length ? null : null,
+    avgMargin: trades.length ? round2(trades.reduce((x, t) => x + (t.margin || 0), 0) / trades.length) : null, maxMargin: trades.length ? Math.max(...trades.map((t) => t.margin || 0)) : null,
     maxDrawdownPct: round2(mdd * 100), best: trades.length ? Math.max(...trades.map((t) => t.pnl)) : null, worst: trades.length ? Math.min(...trades.map((t) => t.pnl)) : null,
     benchmark: benchmark ? { asset: benchmark.asset, returnPct: benchmark.returnPct } : null, postsRead, calls: calls.length, skipped: skipped.length, liquidations: trades.filter((t) => t.reason === 'Liquidated').length
   };
@@ -316,7 +329,7 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
   notes.push('Fees: 0.05% per order. Fills at the candle price, no slippage or funding rates beyond that.');
   return {
     id: 'bt_' + crypto.randomBytes(5).toString('hex'), boardId: board.id, boardName: board.name, at: Date.now(),
-    params: { from, to, days: round2((to - from) / 864e5), startBalance, latencySeconds, maxPosts, timeframe: baseTf, label },
+    params: { from, to, days: round2((to - from) / 864e5), startBalance, latencySeconds, maxPosts, timeframe: baseTf, label, perTrade: perTrade || boardAmount(b), changes: changes?.length ? changes : null, offline: !!offline, readsReused: reused, readsNew: fresh },
     summary, audit: audit.all(), auditCount: audit.seq, equity: equity.map(([t, v]) => [t, round2(v)]), benchmark: benchmark?.curve || null, trades: trades.slice(0, 500), calls: calls.slice(0, 300), skipped: skipped.slice(0, 300), notes: [...new Set(notes)]
   };
 }
@@ -340,3 +353,23 @@ export function defaultLatency(board, settings = {}) {
   return every.length ? Math.round(Math.max(...every) / 2) + 30 : 60;
 }
 export { everyLabel };
+
+// what the board itself puts into a trade (for the summary when the backtest keeps it)
+function boardAmount(b) {
+  const a = b.nodes.find((n) => n.type === 'action' && (n.config.kind === 'follow' || (n.config.kind === 'trade' && n.config.side !== 'sell')));
+  return a?.config.amount ? { ...a.config.amount, fromBoard: true } : null;
+}
+
+// a candle request answered from disk when the same one was made before (same asset, timeframe, start, end)
+export function diskCandles(loader, dir) {
+  return async (asset, from, to, tf, opts) => {
+    const key = crypto.createHash('sha1').update(JSON.stringify([asset.market, asset.symbol, tf, Math.floor(from), Math.floor(to), opts?.preferExchange || ''])).digest('hex');
+    const file = path.join(dir, key.slice(0, 2), key + '.json');
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+    const r = await loader(asset, from, to, tf, opts);
+    if (r?.candles?.length && to <= Date.now()) {
+      try { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); fs.writeFileSync(file, JSON.stringify(r), { mode: 0o600 }); } catch {}
+    }
+    return r;
+  };
+}
