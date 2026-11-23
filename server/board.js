@@ -1,6 +1,9 @@
 // Board model: node defaults, validation of what the AI or the browser sends, layout, titles.
 import { parseUrl } from './urlguard.js';
 import { uid } from './store.js';
+import crypto from 'node:crypto';
+// 128 random bits, lowercase letters and digits (fits the token check)
+const newToken = () => BigInt('0x' + crypto.randomBytes(16).toString('hex')).toString(36).padStart(25, '0');
 import { SIGNAL_KINDS } from './signals/index.js';
 import { resolveAsset } from './market/index.js';
 import { COMMODITIES, INDEXES } from './catalog.js';
@@ -62,7 +65,7 @@ export function normalizeSignal(c = {}) {
     if (c.query) o.query = str(c.query, 200);
     o.statement = str(c.statement);
   }
-  if (kind === 'webhook') { o.statement = str(c.statement); o.token = /^[a-z0-9]{12,40}$/.test(c.token || '') ? c.token : uid().padEnd(12, '0') + uid(); }
+  if (kind === 'webhook') { o.statement = str(c.statement); o.token = /^[a-z0-9]{12,40}$/.test(c.token || '') ? c.token : newToken(); }
   if (TEXT_KINDS.includes(kind)) {
     // "calls": the AI reads each post as trade calls to follow; "statement": yes/no on one statement
     o.mode = c.mode === 'calls' || (!c.statement && c.mode !== 'statement' && (kind === 'x' || kind === 'telegram')) ? 'calls' : 'statement';

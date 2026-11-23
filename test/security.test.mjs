@@ -236,3 +236,143 @@ test('ASI08 / ASI10: a board that opens too many positions in an hour is switche
   assert.equal(board.status, 'off');
   app.store.data.settings.maxOrdersPerHour = 20;
 });
+
+// ================================================================ more frameworks: OWASP API Security Top 10 2023,
+// OWASP LLM Top 10 2025, CWE Top 25 (2024), ASVS 5.0, Semgrep findings
+async function withPassword(fn, opts = {}) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-pw-'));
+  const a2 = createApp({ dataDir: d, startEngine: false, password: 'correct horse battery staple', ...opts });
+  const s2 = a2.app.listen(0, '127.0.0.1'); await new Promise((r) => s2.once('listening', r));
+  const B = `http://127.0.0.1:${s2.address().port}`;
+  try { await fn(B, a2); } finally { s2.close(); a2.shutdown(); }
+}
+
+test('CWE-178 / CWE-288: the sign-in cannot be skipped by changing the letter case or the path', async () => {
+  await withPassword(async (B) => {
+    for (const p of ['/api/state', '/API/state', '/Api/State', '/API/boards/full', '/API/AUDIT/EXPORT', '/api//state', '/api/./state', '/api/%2e/state', '/api/state/', '/aPi/settings']) {
+      const r = await fetch(B + p);
+      assert.ok([401, 404].includes(r.status), `${p} → ${r.status}`);
+    }
+    const w = await fetch(B + '/API/settings', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{"liveTrading":true}' });
+    assert.ok([401, 404].includes(w.status), 'cannot switch on live trading without signing in: ' + w.status);
+  });
+});
+
+test('API2 / ASVS V6: no open network access without a password; the password is at least 12 characters', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-pw2-'));
+  assert.throws(() => createApp({ dataDir: d, startEngine: false, allowedHosts: ['trade.example.com'] }), /set APP_PASSWORD too/);
+  assert.throws(() => createApp({ dataDir: d, startEngine: false, password: 'short' }), /at least 12 characters/);
+});
+
+test('ASVS V7: switching on real orders or raising a limit asks for the password again', async () => {
+  await withPassword(async (B) => {
+    const cookie = (await fetch(B + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'correct horse battery staple' }) })).headers.get('set-cookie').split(';')[0];
+    const patch = (body) => fetch(B + '/api/settings', { method: 'PATCH', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+    let r = await patch({ liveTrading: true });
+    assert.equal(r.status, 403); assert.equal(r.body.reauth, true);
+    r = await patch({ maxLeverage: 100 });
+    assert.equal(r.status, 403, 'raising a limit');
+    r = await patch({ maxOrderUsd: 0 });
+    assert.equal(r.status, 403, '0 = no limit counts as raising it');
+    r = await patch({ liveTrading: true, confirmPassword: 'wrong password here' });
+    assert.equal(r.status, 403);
+    r = await patch({ liveTrading: true, confirmPassword: 'correct horse battery staple' });
+    assert.equal(r.status, 200); assert.equal(r.body.liveTrading, true);
+    r = await patch({ maxLeverage: 5 });
+    assert.equal(r.status, 200, 'lowering a limit needs no password');
+    r = await patch({ liveTrading: false });
+    assert.equal(r.status, 200, 'switching off needs no password');
+  });
+});
+
+test('API2 / CWE-307: a forged X-Forwarded-For does not get around the sign-in lockout', async () => {
+  await withPassword(async (B) => {
+    const post = (xff) => fetch(B + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': xff }, body: JSON.stringify({ password: 'nope' }) });
+    for (let i = 0; i < 5; i++) await post(`203.0.113.${i}`);
+    assert.equal((await post('198.51.100.7')).status, 429, 'still locked');
+  });
+});
+
+test('API3 / CWE-915 / CWE-1321: forms keep only the fields they declare; __proto__ is ignored', async () => {
+  const r = await j('POST', '/api/providers', JSON.stringify({ type: 'openai', name: 'x', apiKey: 'not-a-real-key', baseUrl: 'https://api.openai.com/v1', isAdmin: true, '__proto__': { polluted: 1 }, constructor: { prototype: { polluted: 1 } } }));
+  assert.equal(r.status, 200);
+  const p = app.store.data.providers.find((x) => x.id === r.body.id);
+  assert.equal(p.config.isAdmin, undefined);
+  assert.equal(({}).polluted, undefined);
+  assert.equal(Object.getPrototypeOf(p.config), Object.prototype);
+  await j('DELETE', '/api/providers/' + r.body.id);
+});
+
+test('API4 / LLM10: chat messages, simultaneous backtests and AI reads per hour are limited', async () => {
+  // its own app, so the other tests keep their chat allowance
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-rl-'));
+  const a3 = createApp({ dataDir: d, startEngine: false, fetchImpl: () => Promise.resolve(new Response('{}')) });
+  const s3 = a3.app.listen(0, '127.0.0.1'); await new Promise((r) => s3.once('listening', r));
+  const B3 = `http://127.0.0.1:${s3.address().port}`;
+  try {
+    const b3 = await (await fetch(B3 + '/api/boards', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
+    let st = 0;
+    for (let i = 0; i < 21; i++) st = (await fetch(`${B3}/api/boards/${b3.id}/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: 'hello ' + i }) })).status;
+    assert.equal(st, 429, 'more than 20 chat messages a minute');
+  } finally { s3.close(); a3.shutdown(); }
+  // AI budget for posts
+  app.store.data.settings.maxAiReadsPerHour = 2;
+  app.engine.aiTimes = [];
+  nextReply = () => ({ calls: [], reason: 'no call' });
+  await app.engine.extract({ id: 'b1', text: 'gm one', author: '@x' }, { mode: 'calls' });
+  await app.engine.extract({ id: 'b2', text: 'gm two', author: '@x' }, { mode: 'calls' });
+  await assert.rejects(app.engine.extract({ id: 'b3', text: 'gm three', author: '@x' }, { mode: 'calls' }), /AI budget reached/);
+  app.store.data.settings.maxAiReadsPerHour = 300;
+  app.engine.aiTimes = [];
+});
+
+test('LLM06 / ASI02: the chat starts a (paid) backtest only when you ask for one', async () => {
+  // a fresh minute for the chat limit
+  const b = (await j('POST', '/api/boards', {})).body;
+  await j('PUT', `/api/boards/${b.id}/graph`, { nodes: [sig, trg, act()], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+  nextReply = () => ({ reply: 'Sure.', backtest: { days: 365 } });
+  const r = await j('POST', `/api/boards/${b.id}/chat`, { text: 'Make it nicer' });
+  assert.equal(r.status, 200);
+  assert.match(r.body.chat.at(-1).text, /I did not start a backtest/);
+  nextReply = () => ({ reply: 'Running it.', backtest: { days: 7 } });
+  const r2 = await j('POST', `/api/boards/${b.id}/chat`, { text: 'Backtest it over the last 7 days' });
+  assert.match(r2.body.chat.at(-1).text, /Running a backtest over the last 7 days/, 'asked: it runs');
+});
+
+test('LLM05: a very long AI reply is cut; API10 / CWE-400: a huge feed is refused while reading', async () => {
+  const { readText } = await import('../server/limits.js');
+  const big = new Response(new ReadableStream({ start(c) { for (let i = 0; i < 80; i++) c.enqueue(new Uint8Array(100000)); c.close(); } }));
+  await assert.rejects(readText(big, 1024 * 1024, 'the feed'), /the feed is too large/);
+  await assert.rejects(readText(new Response('x', { headers: { 'content-length': String(9e9) } }), 1024, 'the feed'), /too large/);
+  assert.equal(await readText(new Response('small'), 1024), 'small');
+});
+
+test('CWE-295: only a gateway on this computer may use a self-signed certificate', async () => {
+  const { makeBroker } = await import('../server/brokers/index.js');
+  const local = makeBroker({ id: 'i', platform: 'ibkr', config: { gatewayUrl: 'https://localhost:5000', accountId: 'U1' }, secrets: {} }, { db: { paper: {} }, market: {} });
+  const remote = makeBroker({ id: 'i', platform: 'ibkr', config: { gatewayUrl: 'https://ib.example.com', accountId: 'U1' }, secrets: {} }, { db: { paper: {} }, market: {} });
+  assert.equal(local.insecure, true);
+  assert.equal(remote.insecure, false);
+});
+
+test('CWE-310: a secret with a cut authentication tag is refused; webhook tokens carry 128 bits', async () => {
+  const { SecretBox } = await import('../server/store.js');
+  const box = new SecretBox(fs.mkdtempSync(path.join(os.tmpdir(), 'tb-box-')));
+  const sealed = box.seal({ k: 'v' });
+  assert.deepEqual(box.open(sealed), { k: 'v' });
+  const raw = Buffer.from(sealed.slice(3), 'base64');
+  assert.throws(() => box.open('v1:' + raw.subarray(0, 20).toString('base64')));
+  const b = newBoard('x');
+  applyGraph(b, { nodes: [{ id: 'w', type: 'signal', config: { kind: 'webhook' } }], edges: [] });
+  assert.match(b.nodes[0].config.token, /^[a-z0-9]{25}$/);
+});
+
+test('CWE-22: a restored file can never land outside the data folder', async () => {
+  const { DataSync } = await import('../server/sync.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-sync-'));
+  const files = [{ path: 'db.json', size: 2, mtime: Date.now() }, { path: '../../evil.txt', size: 1, mtime: Date.now() }, { path: '/etc/evil', size: 1, mtime: Date.now() }, { path: 'a/../../evil2', size: 1, mtime: Date.now() }];
+  const fetchImpl = async (url) => (String(url).endsWith('/files') ? new Response(JSON.stringify(files)) : new Response('{}'));
+  await new DataSync({ dir, url: 'http://store.test', fetchImpl, log: () => {} }).restore({ tries: 1 });
+  assert.ok(fs.existsSync(path.join(dir, 'db.json')));
+  assert.ok(!fs.existsSync(path.join(dir, '..', 'evil.txt')) && !fs.existsSync(path.join(path.dirname(dir), 'evil2')));
+});

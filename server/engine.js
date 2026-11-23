@@ -33,6 +33,19 @@ export class Engine {
     }
   }
   static READS_MAX = 20000;
+  // AI reads of posts in the last hour (not counted in backtests, which read each post once and keep it)
+  aiBudget() {
+    if (this.dryRun) return;
+    const max = Number(this.settings.maxAiReadsPerHour ?? 300);
+    if (!(max > 0)) return;
+    const now = Date.now();
+    this.aiTimes = (this.aiTimes || []).filter((t) => now - t < 3600000);
+    if (this.aiTimes.length >= max) {
+      if (!this.aiCapLogged || now - this.aiCapLogged > 600000) { this.aiCapLogged = now; trace({ type: 'ai', level: 'error', title: 'AI budget reached: posts are not read', text: `${max} AI reads in the last hour (Settings → Safety). New posts wait until the hour has passed.`, data: { limit: max } }); }
+      throw new Error(`AI budget reached (${max} reads an hour, Settings → Safety): the post was not read`);
+    }
+    this.aiTimes.push(now);
+  }
   // addresses written in blocks (feed URLs, notification webhooks) go through the SSRF guard
   blockFetch() { return guardedFetch(tracedFetch(this.fetch), { allowPrivate: () => this.settings.allowPrivateUrls === true }); }
   #remember(key, v, meta) {
@@ -109,6 +122,7 @@ export class Engine {
     if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `AI: ${v.match ? 'the post says it' : 'the post does not say it'}${bt ? '' : ' (already read)'}`, text: v.reason, data: { purpose: 'statement', statement, post: aiPost(item), cached: true, verdict: v, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading posts needs an AI provider (Settings → AI providers)');
+    if (traceContext().source !== 'backtest') this.aiBudget();
     const prompt = judgePrompt(statement, item);
     const t0 = Date.now();
     let r;
@@ -129,6 +143,7 @@ export class Engine {
     if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `${v.calls.length ? `AI found ${v.calls.length} trade call${v.calls.length > 1 ? 's' : ''}` : 'AI: no trade call'}${bt ? '' : ' (already read)'}`, text: v.calls.length ? v.calls.map(describeCall).join(' + ') : v.reason, data: { purpose: 'calls', post: aiPost(item), cached: true, kept: v.calls, reason: v.reason, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading trade calls needs an AI provider (Settings → AI providers)');
+    if (traceContext().source !== 'backtest') this.aiBudget();
     let j, r;
     const prompt = callsPrompt(item, cfg);
     const t0 = Date.now();

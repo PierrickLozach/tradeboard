@@ -1,5 +1,5 @@
 // Settings: AI providers, trading accounts, data sources, safety.
-import { api, modal, esc, field, formValues, wireShowIf, toast, confirmBox, money } from './ui.js';
+import { api, modal, esc, field, formValues, wireShowIf, toast, confirmBox, money, askPassword } from './ui.js';
 
 export function openSettings(S, refresh, tab = 'ai') {
   const el = modal({ title: 'Settings', wide: true, body: `<div class="set-tabs">${[['ai', 'AI providers'], ['accounts', 'Trading accounts'], ['data', 'Data sources'], ['safety', 'Safety']].map(([k, l]) => `<button data-tab="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div><div id="set-body" class="body"></div>` });
@@ -214,6 +214,9 @@ function safetyTab(body, S, refresh) {
     </div>
     <div class="grid2">
       <label class="field"><span>Safety stop: positions per board per hour</span><input name="maxOrdersPerHour" type="number" min="0" value="${s.maxOrdersPerHour ?? 20}"><span class="hint">A board that opens more switches itself Off (a loop, a flood of webhooks, a misread post). 0 = no limit.</span></label>
+      <label class="field"><span>AI budget: post reads per hour (all boards)</span><input name="maxAiReadsPerHour" type="number" min="0" value="${s.maxAiReadsPerHour ?? 300}"><span class="hint">Beyond this, new posts wait for the next hour (a spam account or a flood of webhooks cannot run up the AI bill). 0 = no limit.</span></label>
+    </div>
+    <div class="grid2">
       <label class="check" style-reset><input type="checkbox" name="allowPrivateUrls" ${s.allowPrivateUrls ? 'checked' : ''}> Let blocks reach this computer and the local network<span class="hint">Feed and notification addresses in blocks can't point at this Mac, your router or other devices unless this is on (a self-hosted RSS bridge or ntfy). Cloud metadata addresses are always refused.</span></label>
     </div>
     <label class="field"><span>Keep the audit trail for (days)</span><input name="auditDays" type="number" min="1" max="365" value="${s.auditDays || 30}"><span class="hint">Every check, AI read, order and change is written to data/audit on this computer, one file per day (about 4 MB a day for a board checking X every 30 s, compressed to about 0.4 MB once the day is over). Secrets are never written.</span></label>
@@ -225,7 +228,13 @@ function safetyTab(body, S, refresh) {
     if (!e.target.closest('[data-save]')) return;
     const v = formValues(body);
     if (v.liveTrading && !s.liveTrading && !(await confirmBox('Allow real orders?', 'Boards on real-money accounts will place real orders when they fire, with the limits set here.', 'Allow real orders', true))) return;
-    await api('/api/settings', { method: 'PATCH', body: v });
+    try { await api('/api/settings', { method: 'PATCH', body: v }); }
+    catch (e) {
+      if (!e.reauth) throw e;
+      const pw = await askPassword();
+      if (pw == null) return;
+      await api('/api/settings', { method: 'PATCH', body: { ...v, confirmPassword: pw } });
+    }
     await refresh();
     toast('Saved');
     safetyTab(body, S, refresh);

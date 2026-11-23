@@ -133,7 +133,7 @@ Current board: ${boardForAI(board)}`;
       messages.push({ role: 'assistant', content: r.text }, { role: 'user', content: 'That was not valid JSON. Answer again with the JSON object only.' });
     }
   }
-  const result = { reply: String(out.reply || '').trim() || 'Done.', rules: [], changed: false, refused: [] };
+  const result = { reply: (String(out.reply || '').trim() || 'Done.').slice(0, 6000), rules: [], changed: false, refused: [] };
   if (out.board && Array.isArray(out.board.nodes)) {
     const said = String(text).toLowerCase();
     const oldById = new Map(board.nodes.map((n) => [n.id, n]));

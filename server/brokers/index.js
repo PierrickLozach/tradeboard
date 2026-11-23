@@ -302,7 +302,9 @@ function request(url, { method = 'GET', headers = {}, body, insecure = false, fe
   }
   return new Promise((resolve, reject) => {
     const u = new URL(url);
-    const req = https.request({ method, hostname: u.hostname, port: u.port, path: u.pathname + u.search, rejectUnauthorized: false, headers: { 'content-type': 'application/json', 'user-agent': 'Tradeboard', ...headers }, timeout: 20000 }, (res) => {
+    // reviewed: only reached for the Interactive Brokers gateway on this computer (localhost / 127.0.0.1 / ::1), which uses a self-signed certificate; the caller checks the host
+    // nosemgrep: problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification
+    const req = https.request({ method, hostname: u.hostname, port: u.port, path: u.pathname + u.search, rejectUnauthorized: !['localhost', '127.0.0.1', '::1'].includes(u.hostname.replace(/^\[|\]$/g, '')), headers: { 'content-type': 'application/json', 'user-agent': 'Tradeboard', ...headers }, timeout: 20000 }, (res) => {
       let d = '';
       res.on('data', (c) => (d += c));
       res.on('end', () => { let j = {}; try { j = JSON.parse(d); } catch {} resolve({ status: res.statusCode, ok: res.statusCode < 300, json: j }); });
@@ -440,7 +442,10 @@ export class IbkrBroker {
   constructor(account, { market, fetchImpl = fetch } = {}) {
     const c = account.config || {};
     this.base = (c.gatewayUrl || 'https://localhost:5000').replace(/\/+$/, '') + '/v1/api';
-    this.acc = c.accountId; this.insecure = c.insecureTls !== false && c.insecureTls !== 'false';
+    this.acc = c.accountId;
+    // the Client Portal gateway uses a self-signed certificate on this computer; anywhere else the certificate is checked
+    const gwHost = (() => { try { return new URL(this.base).hostname.replace(/^\[|\]$/g, ''); } catch { return ''; } })();
+    this.insecure = ['localhost', '127.0.0.1', '::1'].includes(gwHost) && c.insecureTls !== false && c.insecureTls !== 'false';
     this.market = market; this.f = fetchImpl; this.conids = {};
   }
   get live() { return !/^DU/.test(this.acc || ''); } // paper accounts start with DU

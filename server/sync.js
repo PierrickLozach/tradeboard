@@ -64,7 +64,8 @@ export class DataSync {
       const r = await this.#call('GET', '/file?path=' + encodeURIComponent(f.path));
       if (!r.ok) throw new Error(`cannot read ${f.path} (${r.status})`);
       const buf = Buffer.from(await r.arrayBuffer());
-      const full = path.join(this.dir, ...f.path.split('/'));
+      const full = path.resolve(this.dir, ...String(f.path).split('/'));
+      if (!full.startsWith(path.resolve(this.dir) + path.sep)) continue; // never outside the data folder
       fs.mkdirSync(path.dirname(full), { recursive: true, mode: 0o700 });
       fs.writeFileSync(full, buf, { mode: 0o600 });
       const t = new Date(f.mtime);

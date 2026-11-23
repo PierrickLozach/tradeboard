@@ -3,7 +3,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
   const j = await res.json().catch(() => ({}));
   if (res.status === 401 && j.login) { showLogin(); throw new Error('Sign in first'); }
-  if (!res.ok) throw Object.assign(new Error(j.error || `Error ${res.status}`), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(j.error || `Error ${res.status}`), { status: res.status, reauth: !!j.reauth });
   return j;
 }
 
@@ -133,4 +133,16 @@ export function showLogin() {
     if (res.ok) location.reload(); else d.querySelector('#login-err').textContent = (await res.json()).error;
   });
   d.querySelector('input').focus();
+}
+
+// asks for the password again before a risky change (real orders, higher limits); resolves to the password or null
+export function askPassword(title = 'Confirm with your password', text = 'This change can lose real money. Type your Tradeboard password to confirm it.') {
+  return new Promise((resolve) => {
+    let done = false;
+    const el = modal({ title, body: `<p class="muted">${esc(text)}</p><label class="field"><span>Password</span><input type="password" name="confirmPassword" autocomplete="current-password" required></label>`, buttons: [{ label: 'Cancel', act: 'cancel' }, { label: 'Confirm', act: 'ok', kind: 'primary danger' }], onAction: (act) => { done = true; resolve(act === 'ok' ? el.querySelector('[name=confirmPassword]').value : null); } });
+    setTimeout(() => el.querySelector('[name=confirmPassword]')?.focus(), 30);
+    el.querySelector('[name=confirmPassword]').addEventListener('keydown', (e) => { if (e.key === 'Enter') el.querySelector('[data-m=ok]').click(); });
+    const obs = new MutationObserver(() => { if (!el.isConnected) { obs.disconnect(); if (!done) resolve(null); } });
+    obs.observe(document.body, { childList: true, subtree: true });
+  });
 }

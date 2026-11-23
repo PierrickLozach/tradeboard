@@ -38,7 +38,13 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
 
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', process.env.TRUST_PROXY === '1');
+  // "/API/state" must not be a different path from "/api/state" for the checks and the same one for the router (CWE-178)
+  app.set('case sensitive routing', true);
+  app.set('strict routing', false);
+  if (allowedHosts.length && !password) throw new Error('ALLOWED_HOSTS opens Tradeboard to other computers: set APP_PASSWORD too (at least 12 characters).');
+  if (password && password.length < 12) throw new Error('APP_PASSWORD must be at least 12 characters.');
+  // only the first hop (Cloudflare) is trusted, so an X-Forwarded-For the client adds cannot pick the address
+  app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false);
 
   // ---------- security headers, host check (DNS rebinding), origin check (CSRF), optional password
   const sessionKey = crypto.createHash('sha256').update(box.key).update('session').digest();
@@ -58,7 +64,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
       'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
-    if (req.path.startsWith('/hooks/')) return next(); // webhooks: any host, authenticated by their secret token
+    const lp = req.path.toLowerCase();
+    if (lp.startsWith('/hooks/')) return next(); // webhooks: any host, authenticated by their secret token
     const host = (req.headers.host || '').replace(/:\d+$/, '');
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(host);
     if (!local && !allowedHosts.includes(host) && !password) return res.status(403).type('text').send('Unknown host. Set ALLOWED_HOSTS (and APP_PASSWORD) to open Tradeboard to other computers.');
@@ -70,7 +77,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
       if (!origin && req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({ error: 'Cross-site request refused' });
     }
     if (req.secure) res.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
-    if (password && req.path.startsWith('/api/') && req.path !== '/api/login' && req.path !== '/api/session' && !verify(cookie(req, 'tb_sid'))) return res.status(401).json({ error: 'Sign in first', login: true });
+    // everything under /api needs a session, whatever the letter case; only signing in is open
+    if (password && (lp.startsWith('/api/') || lp === '/api') && !['/api/login', '/api/session'].includes(lp) && !verify(cookie(req, 'tb_sid'))) return res.status(401).json({ error: 'Sign in first', login: true });
     next();
   });
   app.use(express.json({ limit: '2mb' }));
@@ -176,7 +184,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.get('/healthz', (req, res) => res.json({ ok: true, boardsOn: db.boards.filter((b) => b.status === 'on').length, uptime: Math.round(process.uptime()), engine: startEngine }));
   app.get('/api/session', (req, res) => res.json({ passwordRequired: !!password, signedIn: !password || verify(cookie(req, 'tb_sid')) }));
   app.post('/api/login', (req, res) => {
-    const ip = req.ip || '?';
+    // behind TRUST_PROXY the proxy's last hop is trusted, never a header the client wrote itself
+    const ip = (process.env.TRUST_PROXY === '1' ? req.ip : req.socket.remoteAddress) || '?';
     const f = fails.get(ip) || { n: 0, until: 0, locks: 0 };
     if (f.until > Date.now()) return res.status(429).json({ error: `Too many attempts, wait ${Math.ceil((f.until - Date.now()) / 60000)} min` });
     const a = crypto.createHash('sha256').update(String(req.body?.password || '').slice(0, 1000)).digest();
@@ -205,7 +214,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
 
   // ---------- helpers
   const cleanMsg = (m) => String(m || 'Something went wrong').replaceAll(ROOT, '…').replace(/\/(Users|home|var|private|tmp)\/[^\s'"]+/g, '…').slice(0, 500);
-  const wrap = (fn) => async (req, res) => { try { const r = await fn(req, res); if (!res.headersSent) res.json(r ?? { ok: true }); } catch (e) { if (!res.headersSent) res.status(e.status || 400).json({ error: cleanMsg(e.message) }); } };
+  const wrap = (fn) => async (req, res) => { try { const r = await fn(req, res); if (!res.headersSent) res.json(r ?? { ok: true }); } catch (e) { if (!res.headersSent) res.status(e.status || 400).json({ error: cleanMsg(e.message), ...(e.reauth ? { reauth: true } : {}) }); } };
   const err = (msg, status = 400) => Object.assign(new Error(msg), { status });
   const getBoard = (id) => db.boards.find((b) => b.id === id) || (() => { throw err('Board not found', 404); })();
   const touch = (b) => { b.updatedAt = Date.now(); store.save(); emit({ type: 'board', board: b }); };
@@ -243,16 +252,21 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     return { id: a.id, name: a.name, platform: a.platform, config: a.config, secrets: Object.fromEntries(Object.entries(sec).filter(([, v]) => v).map(([k, v]) => [k, mask(v)])), updatedAt: a.updatedAt };
   };
   // split a form into public config and secrets; empty secret = keep the saved one
-  function splitFields(body, secretNames, oldSecrets = {}) {
-    const config = {}, secrets = { ...oldSecrets };
+  function splitFields(body, secretNames, oldSecrets = {}, allowed = null) {
+    const config = Object.create(null), secrets = Object.assign(Object.create(null), oldSecrets);
     for (const [k, v] of Object.entries(body || {})) {
-      if (['name', 'type', 'model', 'platform', 'id'].includes(k)) continue;
+      if (['name', 'type', 'model', 'platform', 'id', 'confirmPassword'].includes(k)) continue;
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype' || (allowed && !allowed.includes(k) && !secretNames.includes(k))) continue;
+      if (v !== null && typeof v === 'object' && !Array.isArray(v) && k !== 'headers') continue;
+      if (typeof v === 'string' && v.length > 4000) throw err(`${k}: too long`);
       if (secretNames.includes(k)) { if (v === null) delete secrets[k]; else if (v !== '' && v != null && !String(v).startsWith('••••')) secrets[k] = String(v).trim(); }
       else if (v !== undefined) config[k] = typeof v === 'string' ? v.trim() : v;
     }
-    return { config, secrets };
+    return { config: { ...config }, secrets: { ...secrets } };
   }
   const providerSecrets = (type) => (byType(type)?.fields || []).filter((f) => f.secret).map((f) => f.name);
+  const providerFields = (type) => (byType(type)?.fields || []).map((f) => f.name);
+  const accountFields = (platform) => [...(PLATFORMS.find((x) => x.platform === platform)?.fields || []).map((f) => f.name), ...ACCOUNT_SECRETS, 'passphrase', 'sandbox'];
 
   // ---------- meta
   app.get('/api/meta', wrap(() => {
@@ -274,11 +288,16 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     const ig = box.open(secrets?.instagram) || {};
     return { ...s, xBearerToken: mask(x.bearerToken), twitterapiKey: mask(x.twitterapiKey), instagramSessionId: mask(ig.sessionId) };
   }
+  // switching on real orders, raising a limit or opening blocks to the local network asks for the password again (ASVS V7)
+  const RISKY = (b, s) => (b.liveTrading === true && !s.liveTrading) || (b.allowPrivateUrls === true && !s.allowPrivateUrls)
+    || ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'maxOrdersPerHour'].some((k) => k in b && (Number(b[k]) === 0 ? Number(s[k]) !== 0 : Number(b[k]) > Number(s[k] || 0) && Number(s[k]) !== 0));
+  const passwordOk = (v) => !password || (typeof v === 'string' && crypto.timingSafeEqual(crypto.createHash('sha256').update(v.slice(0, 1000)).digest(), crypto.createHash('sha256').update(password).digest()));
   app.patch('/api/settings', wrap((req) => {
     const b = req.body || {};
     const s = db.settings;
+    if (password && RISKY(b, s) && !passwordOk(b.confirmPassword)) throw Object.assign(err('Type your password to confirm this change', 403), { reauth: true });
     for (const k of ['liveTrading', 'allowPrivateUrls']) if (k in b) s[k] = b[k] === true;
-    for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds', 'maxOrdersPerHour']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
+    for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds', 'maxOrdersPerHour', 'maxAiReadsPerHour']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
     if ('panes' in b && b.panes && typeof b.panes === 'object') { const n = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, Number(v) || 0))); s.panes = { side: n(b.panes.side, 110, 360), left: n(b.panes.left, 280, 760) }; }
     if ('checkEverySeconds' in b) s.checkEverySeconds = Math.min(86400, Math.max(15, Number(b.checkEverySeconds) || 300));
     if ('auditDays' in b) { s.auditDays = Math.min(365, Math.max(1, Number(b.auditDays) || 30)); audit.days = s.auditDays; audit.prune(); }
@@ -317,7 +336,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     const b = req.body || {};
     const cat = byType(b.type);
     if (!cat) throw err('Unknown provider type');
-    const { config, secrets } = splitFields(b, providerSecrets(b.type));
+    const { config, secrets } = splitFields(b, providerSecrets(b.type), {}, providerFields(b.type));
     const p = { id: uid('ai_'), name: String(b.name || cat.label).slice(0, 60), type: b.type, model: String(b.model || cat.defaultModel || '').trim(), config, secrets: box.seal(secrets), createdAt: Date.now() };
     db.providers.push(p);
     if (!db.settings.defaultProviderId) db.settings.defaultProviderId = p.id;
@@ -327,7 +346,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.patch('/api/providers/:id', wrap((req) => {
     const p = db.providers.find((x) => x.id === req.params.id) || (() => { throw err('Not found', 404); })();
     const b = req.body || {};
-    const { config, secrets } = splitFields(b, providerSecrets(p.type), box.open(p.secrets) || {});
+    const { config, secrets } = splitFields(b, providerSecrets(p.type), box.open(p.secrets) || {}, providerFields(p.type));
     p.config = { ...p.config, ...config };
     p.secrets = box.seal(secrets);
     if (b.name) p.name = String(b.name).slice(0, 60);
@@ -346,10 +365,10 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     let prov;
     if (b.id) {
       const p = db.providers.find((x) => x.id === b.id) || (() => { throw err('Not found', 404); })();
-      const { config, secrets } = splitFields(b, providerSecrets(p.type), box.open(p.secrets) || {});
+      const { config, secrets } = splitFields(b, providerSecrets(p.type), box.open(p.secrets) || {}, providerFields(p.type));
       prov = { type: p.type, model: b.model || p.model, ...p.config, ...config, ...secrets };
     } else {
-      const { config, secrets } = splitFields(b, providerSecrets(b.type));
+      const { config, secrets } = splitFields(b, providerSecrets(b.type), {}, providerFields(b.type));
       prov = { type: b.type, model: b.model || byType(b.type)?.defaultModel, ...config, ...secrets };
     }
     const t0 = Date.now();
@@ -361,7 +380,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.post('/api/accounts', wrap(async (req) => {
     const b = req.body || {};
     if (!PLATFORMS.some((p) => p.platform === b.platform)) throw err('Unknown platform');
-    const { config, secrets } = splitFields(b, ACCOUNT_SECRETS);
+    const { config, secrets } = splitFields(b, ACCOUNT_SECRETS, {}, accountFields(b.platform));
     const label = b.platform === 'ccxt' ? (ccxtExchanges().find((e) => e.id === config.exchange)?.name || config.exchange) : PLATFORMS.find((p) => p.platform === b.platform).label.split(' (')[0];
     const a = { id: uid('acc_'), name: String(b.name || label).slice(0, 60), platform: b.platform, config, secrets: box.seal(secrets), createdAt: Date.now(), updatedAt: Date.now() };
     makeBroker({ ...a, secrets }, { db: { paper: {} }, market }); // validates the config
@@ -371,7 +390,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   }));
   app.patch('/api/accounts/:id', wrap((req) => {
     const a = db.accounts.find((x) => x.id === req.params.id) || (() => { throw err('Not found', 404); })();
-    const { config, secrets } = splitFields(req.body, ACCOUNT_SECRETS, box.open(a.secrets) || {});
+    const { config, secrets } = splitFields(req.body, ACCOUNT_SECRETS, box.open(a.secrets) || {}, accountFields(a.platform));
     a.config = { ...a.config, ...config };
     a.secrets = box.seal(secrets);
     if (req.body?.name) a.name = String(req.body.name).slice(0, 60);
@@ -568,6 +587,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   function startBacktest(b, opts = {}) {
     const running = [...jobs.values()].find((j) => j.boardId === b.id && j.status === 'running');
     if (running) return running;
+    if ([...jobs.values()].filter((j) => j.status === 'running').length >= 2) throw err('Two backtests are already running: wait for one to finish', 429);
     const perTrade = cleanPerTrade(opts.perTrade);
     const variant = variantOf(b, opts.changes, perTrade);
     opts = { ...opts, perTrade };
@@ -615,8 +635,13 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     store.save();
   }));
 
-  // ---------- chat
+  // ---------- chat (each message is a paid AI call: at most 20 a minute and 200 an hour; LLM10 / API4)
+  const chatHits = [];
   app.post('/api/boards/:id/chat', wrap(async (req) => {
+    const now0 = Date.now();
+    while (chatHits.length && now0 - chatHits[0] > 3600000) chatHits.shift();
+    if (chatHits.filter((t) => now0 - t < 60000).length >= 20 || chatHits.length >= 200) throw err('Too many chat messages: wait a minute', 429);
+    chatHits.push(now0);
     const b = getBoard(req.params.id);
     const text = String(req.body?.text || '').trim().slice(0, 4000);
     if (!text) throw err('Empty message');
@@ -644,7 +669,9 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
       if (tr) reply += '\n\n' + tr;
     }
     if (r.status) setStatus(b, r.status);
-    if (r.backtest && b.nodes.some((n) => n.type === 'action')) {
+    const askedBacktest = /\b(back-?test|backtest|test (it|this|the strategy|that)|on (the )?past|history|historical|would (it )?have|last \d+ (days?|weeks?|months?|years?)|past \d+|over the last)\b/i.test(text);
+    if (r.backtest && !askedBacktest) reply += '\n\nI did not start a backtest: ask for one (“backtest it over the last 30 days”) if you want it.';
+    if (r.backtest && askedBacktest && b.nodes.some((n) => n.type === 'action')) {
       const days = Math.max(1, Math.min(365, Number(r.backtest.days) || 30));
       startBacktest(b, { days, startBalance: Number(r.backtest.startBalance) || 10000, changes: r.backtest.changes, perTrade: r.backtest.perTradePct ? { type: 'pct', value: r.backtest.perTradePct } : r.backtest.perTradeUsd ? { type: 'usd', value: r.backtest.perTradeUsd } : null, maxPosts: Math.min(1500, Math.max(400, days * 4)), onDone: (res) => {
         const s = res.summary;

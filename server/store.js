@@ -10,7 +10,8 @@ export const DEFAULT_SETTINGS = {
   allowPrivateUrls: false,     // feed and notification addresses in blocks may point at this computer / the local network
   maxOrderUsd: 5000,           // refuse any single order above this (margin, before leverage)
   maxLeverage: 20,
-  maxOrdersPerHour: 20,        // per board: more positions than this in an hour switches the board Off
+  maxOrdersPerHour: 20,
+  maxAiReadsPerHour: 300,      // AI reads of posts, all boards together (cost ceiling)        // per board: more positions than this in an hour switches the board Off
   dailyLossLimitUsd: 0,        // 0 = off; stops live actions once realised loss today exceeds it
   defaultProviderId: null,     // AI provider used by the chat and by text signals
   judgeProviderId: null,       // optional cheaper provider for judging posts
@@ -83,7 +84,7 @@ export class SecretBox {
   seal(obj) {
     if (obj == null) return null;
     const iv = crypto.randomBytes(12);
-    const c = crypto.createCipheriv('aes-256-gcm', this.key, iv);
+    const c = crypto.createCipheriv('aes-256-gcm', this.key, iv, { authTagLength: 16 });
     const ct = Buffer.concat([c.update(JSON.stringify(obj), 'utf8'), c.final()]);
     return 'v1:' + Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
   }
@@ -91,7 +92,8 @@ export class SecretBox {
     if (!str) return null;
     if (!str.startsWith('v1:')) throw new Error('unknown secret format');
     const b = Buffer.from(str.slice(3), 'base64');
-    const d = crypto.createDecipheriv('aes-256-gcm', this.key, b.subarray(0, 12));
+    if (b.length < 28) throw new Error('secret too short');
+    const d = crypto.createDecipheriv('aes-256-gcm', this.key, b.subarray(0, 12), { authTagLength: 16 });
     d.setAuthTag(b.subarray(12, 28));
     return JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'));
   }

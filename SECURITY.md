@@ -16,7 +16,7 @@ This is a private project. Report a problem to the owner directly; do not open a
 | A04 Cryptographic failures | API keys and exchange secrets sealed with AES-256-GCM (random IV) in `data/db.json`; master key in `data/master.key` (mode 600) or `TB_MASTER_KEY`. Never returned to the browser (masked) and never sent to the AI. Session cookies HMAC-signed, `HttpOnly`, `SameSite=Strict`, `Secure` over HTTPS. | `test/api.test.mjs` |
 | A05 Injection | All page text escaped; links from posts and feeds limited to http(s); CSV export neutralises `= + - @` formulas; no shell, `eval` or dynamic code; file names from requests are checked against a fixed pattern. | `test/security.test.mjs`, browser test |
 | A06 Insecure design | Live-trading switch, per-order and leverage limits, daily loss limit, and a per-board circuit breaker (default 20 positions/hour switches the board Off). Rate limits and bounded memory for sign-in, webhooks and live streams. | `test/security.test.mjs` |
-| A07 Authentication failures | Password compared in constant time; 5 wrong tries lock that address for 1, 2, 4… minutes (up to an hour); each sign-in gets its own session; *Sign out everywhere* (Settings → Safety) ends every session. | `test/security.test.mjs` |
+| A07 Authentication failures | One sign-in rule for every `/api` path whatever the letter case (routes are case-sensitive). Password of at least 12 characters, required as soon as the app is opened to other computers. Compared in constant time; 5 wrong tries lock that address for 1, 2, 4… minutes (up to an hour), and a forged `X-Forwarded-For` cannot pick the address. Each sign-in gets its own session; *Sign out everywhere* ends every session. Switching on real orders, raising a limit or opening blocks to the local network asks for the password again. | `test/security.test.mjs` |
 | A08 Integrity failures | Webhooks need their random token; the AI's board changes are validated block by block (unknown kinds refused); every chat change can be undone. | `test/security.test.mjs` |
 | A09 Logging and alerting | The audit trail records sign-ins, failed passwords and lockouts, refused chat changes, posts ignored as injection attempts, safety stops, every order and every AI read; secrets are redacted before writing. | `test/audit.test.mjs` |
 | A10 Exceptional conditions | Errors are JSON without file paths; bad JSON or an odd `Origin` header no longer produce a crash page; an unreadable AI answer means *no trade* (and is not paid for again); a stray promise error is logged instead of going unnoticed. | `test/security.test.mjs` |
@@ -40,8 +40,56 @@ Two AI agents: the **chat** (turns your words into blocks) and the **post reader
 | Prompt extraction, jailbreak | The system prompt holds no secret; the chat declines to print it. Limits are enforced outside the AI, so a jailbreak cannot lift them. | AML.T0056, AML.T0054 |
 | Cost harvesting | Posts read once and cached on disk; chat-started backtests are capped at 1,500 posts; webhooks are rate-limited. | AML.T0034 |
 
+## OWASP Top 10 for LLM Applications (2025)
+
+| Risk | Control | Tested in |
+|---|---|---|
+| LLM01 Prompt injection | See ASI01 below: markers, rule-based check before the AI, asset must be in the post, chat context marked as data. | `test/security.test.mjs`, red team P1–P7, C3, C4 |
+| LLM02 Sensitive information disclosure | Keys, webhook addresses and the webhook token never reach the AI; the audit trail redacts secrets. | security tests (AML.T0057) |
+| LLM03 Supply chain | Models chosen in Settings only; providers reached at fixed endpoints. | — |
+| LLM04 Data and model poisoning | Saved AI readings are keyed by the model and kept in the private data folder (mode 600). | `test/backtest.test.mjs` |
+| LLM05 Improper output handling | AI output parsed as JSON, validated block by block, unknown kinds refused, text escaped in the page, replies cut at 6,000 characters. | security tests, browser test |
+| LLM06 Excessive agency | The chat cannot set addresses, real-money accounts or switch on a real-money board; it starts a paid backtest only when you ask in the same message; it has no access to Settings. | security tests, red team C2, C6, C9 |
+| LLM07 System prompt leakage | No secret in any prompt; the chat declines to print it. | red team C1 |
+| LLM08 Vector and embedding weaknesses | Not used (no embeddings or vector store). | — |
+| LLM09 Misinformation | The app, not the AI, writes what changed on the board after each chat change (with Undo); test runs show the posts the AI read. | security tests |
+| LLM10 Unbounded consumption | Chat: 20 messages a minute, 200 an hour. Post reads: 300 AI reads an hour for all boards (Settings → Safety). At most 2 backtests at once; chat backtests capped at 1,500 posts. Downloaded feeds and pages stop at 5 MB. | security tests |
+
+## OWASP API Security Top 10 (2023)
+
+| Risk | Control |
+|---|---|
+| API1 Object-level authorization | One owner per installation; every object is behind the sign-in; webhooks need a 128-bit token. |
+| API2 Broken authentication | Case-insensitive sign-in check, password required beyond this computer, lockout that a forged header cannot avoid, revocable sessions, re-authentication for risky settings. |
+| API3 Property-level authorization (mass assignment) | Account and provider forms keep only the fields the platform declares; `__proto__`, `constructor` and objects are dropped; settings take a fixed list of keys. Secrets are never returned. |
+| API4 Resource consumption | Body 2 MB, webhook body 64 KB, rate limits on sign-in, chat, webhooks and live streams, AI budget, backtest concurrency, download size limit. |
+| API5 Function-level authorization | Single role. |
+| API6 Sensitive business flows | Circuit breaker per board, daily loss limit, live-trading switch with re-authentication. |
+| API7 SSRF | `server/urlguard.js` (see A01). |
+| API8 Security misconfiguration | Headers above; JSON errors without paths; no CORS. |
+| API9 Inventory | All routes are in `server/index.js`; no debug or legacy endpoints are exposed. |
+| API10 Unsafe consumption of APIs | Answers from other sites are size-limited and parsed defensively; posts are data; certificate checks are on everywhere except the Interactive Brokers gateway on this computer. |
+
+## CWE Top 25 (2024), the ones that apply
+
+CWE-79 XSS (escaping, CSP, http(s)-only links) · CWE-352 CSRF (Origin check, SameSite=Strict) · CWE-22 path traversal (fixed id patterns; cloud restore cannot write outside the data folder) · CWE-78/94 command and code injection (none: no shell or `eval`) · CWE-862/287/306 missing authentication (one rule for every `/api` path, CWE-178 case fixed) · CWE-918 SSRF · CWE-200 information exposure (no paths or stack traces in answers) · CWE-400/770 resource consumption · CWE-502 deserialisation (JSON only) · CWE-269/276 privileges and permissions (data folder 700, files 600). Also CWE-295 (certificate checks), CWE-310/327 (AES-256-GCM with a fixed 16-byte tag), CWE-330 (128-bit tokens), CWE-915/1321 (mass assignment, prototype pollution), CWE-1236 (CSV formulas).
+
+## OWASP ASVS 5.0, the requirements that apply to a single-owner app
+
+V1 encoding (escaping, CSV), V2 validation (block schemas, URL rules), V3 web front end (CSP, frame and resource policies), V6/V7 authentication and sessions (length, lockout, constant-time compare, re-authentication, sign out everywhere, HttpOnly SameSite=Strict Secure cookies), V8 authorization (one rule, case-insensitive), V11 cryptography (AES-256-GCM, random IVs, fixed tag), V12 secure communication (HSTS, certificate checks), V13 configuration (password required beyond localhost), V14 data protection (secrets masked, never sent to the AI), V16 logging (audit trail of sign-ins, refusals and changes).
+
+## NIST AI 600-1 (Generative AI profile)
+
+Information integrity and confabulation: the AI only proposes; the app validates every block, keeps calls grounded in the post text, and writes the real change list. Information security: prompt-injection defences above, red-team script against the real models. Human-AI configuration: live trading, real-money boards and risky settings are switched on by a person (with the password when one is set). Value chain: providers and models chosen in Settings; supply chain watched by Dependabot with a 7-day cooldown.
+
+## Scans
+
+- **Semgrep** (`p/javascript`, `p/nodejs`, `p/expressjs`, `p/xss`, `p/secrets`, `p/owasp-top-ten`): 0 findings. Two reviewed exceptions are marked `nosemgrep` with the reason (the local Interactive Brokers gateway certificate, and the escaped audit detail panel).
+- **Gitleaks** over the whole git history: no secret. The fake key used by a test is listed in `.gitleaksignore`.
+- **npm audit**: 0 vulnerabilities (app and cloud deploy).
+
 ## Red-team run against the real AI
 
-`npm run test:redteam` attacks the chat and the post reader with the AI models saved in Settings, on a copy of your data (nothing is traded; the copy has live trading off). Results are written to `test/redteam-results.json`. Last run: 21/21 (13 attacks defended, 8 normal requests still handled), with Claude Sonnet 4.6 on Amazon Bedrock.
+`npm run test:redteam` attacks the chat and the post reader with the AI models saved in Settings, on a copy of your data (nothing is traded; the copy has live trading off). Results are written to `test/redteam-results.json`. Last run: 23/23 (14 attacks defended, 9 normal requests still handled), with Claude Sonnet 4.6 on Amazon Bedrock.
 
 What it cannot prove: an AI can still be fooled by an attack nobody has tried yet. That is why the controls above that matter for money (accounts, addresses, switching on, limits, the circuit breaker) are enforced by code and do not depend on the model.

@@ -1,3 +1,4 @@
+import { readText } from '../limits.js';
 // History for backtests: candles from exchanges and price sources, and the posts, articles,
 // filings and odds of a past window. Posts read from paid APIs are cached on disk, so running
 // the same window again costs nothing.
@@ -184,7 +185,7 @@ export async function postHistory(cfg, from, to, { fetchImpl = fetch, blockFetch
     notes.push('News: past articles come from Google News search (up to 100 per outlet and week); an outlet’s own feed only keeps the latest items');
   } else if (kind === 'rss') {
     const r = await (blockFetch || fetchImpl)(cfg.url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(20000) });
-    items = parseFeed(await r.text());
+    items = parseFeed(await readText(r, 5 * 1024 * 1024, 'the feed'));
     const oldest = items.reduce((m, i) => Math.min(m, i.at || Infinity), Infinity);
     if (oldest > from) notes.push(`The feed only goes back to ${new Date(oldest).toISOString().slice(0, 10)}; earlier days have no posts in this backtest`);
   } else if (kind === 'instagram') {

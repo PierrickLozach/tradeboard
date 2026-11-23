@@ -1,0 +1,3 @@
+# fake key used by test/api.test.mjs to check secrets are never returned (not a real key)
+test/api.test.mjs:generic-api-key:42
+0375a7553d41148bc760f61464dcd11db6079ba2:test/api.test.mjs:generic-api-key:42

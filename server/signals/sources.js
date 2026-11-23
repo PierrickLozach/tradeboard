@@ -1,3 +1,4 @@
+import { readText, readJson } from '../limits.js';
 // Where posts come from. Each source returns items newest first:
 //   {id, text, at, url, author, isReply?, context?}
 // X:        official X API v2 (bearer token, pay per post read, since_id so only new posts are billed)
@@ -42,7 +43,7 @@ export async function xItems(cfg, st, ctx) {
 
 async function getJson(ctx, url, headers, what) {
   const r = await ctx.fetch(url, { headers: { 'user-agent': 'Tradeboard', ...headers }, signal: AbortSignal.timeout(20000) });
-  const j = await r.json().catch(() => ({}));
+  const j = await readJson(r, 10 * 1024 * 1024, what).catch((e) => { if (e.name === 'TooLarge') throw e; return {}; });
   if (r.status === 429) throw new SourceError(`${what}: rate limit reached, retrying later`);
   if (r.status === 401 || r.status === 403) throw new SourceError(`${what} refused the key (${r.status}${j.detail || j.title || j.message ? ': ' + (j.detail || j.title || j.message) : ''})`);
   if (r.status === 402) throw new SourceError(what === 'X' ? 'X API: your developer account has no credits left ("credits depleted"). Add credits at console.x.com → Billing (pay per use, $0.005 per post read), or use a twitterapi.io key in Settings → Data sources' : `${what}: no credit left on the account (402). Top it up on the provider's dashboard`);
@@ -118,7 +119,7 @@ export async function telegramItems(cfg, ctx) {
   if (!/^[A-Za-z0-9_]{4,64}$/.test(ch)) throw new SourceError('No Telegram channel given (the name after t.me/)');
   const r = await ctx.fetch(`https://t.me/s/${ch}`, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(20000) });
   if (!r.ok) throw new SourceError(`Telegram answered ${r.status}`);
-  const html = await r.text();
+  const html = await readText(r, 5 * 1024 * 1024, 'the page');
   const items = parseTelegram(html, ch);
   if (!items.length && !/tgme_channel_info/.test(html)) throw new SourceError(`t.me/${ch} is not a public channel`);
   return items;
@@ -167,5 +168,5 @@ export function parseFeed(xml, author) {
 export async function feedItems(url, ctx, author) {
   const r = await ctx.fetch(url, { headers: { 'user-agent': 'Mozilla/5.0 Tradeboard', accept: 'application/rss+xml, application/atom+xml, text/xml, */*' }, signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new SourceError(`feed answered ${r.status}`);
-  return parseFeed(await r.text(), author);
+  return parseFeed(await readText(r, 5 * 1024 * 1024, 'the feed'), author);
 }

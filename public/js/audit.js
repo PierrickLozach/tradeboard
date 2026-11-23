@@ -138,7 +138,7 @@ export async function openAudit(opts = {}) {
     const post = (p, title = 'Post') => (p ? `<div class="au-sec"><h4>${title}${p.author ? ` · ${esc(p.author)}` : ''}${p.at ? ` · ${esc(fullTime(p.at))}` : ''}${link(p.url, 'source')}</h4><blockquote>${esc(p.text || '')}</blockquote>${p.context ? `<div class="muted">Replying to / quoting: “${esc(p.context)}”</div>` : ''}</div>` : '');
     parts.push(kv([['When', esc(fullTime(e.at))], ['Board', esc(names.get(e.boardId) || e.boardId || '')], ['Block', esc(nameOf(e))], ['Run', e.run ? `<button class="linklike" data-run="${esc(e.run)}">${esc(e.run)}</button> (everything done in this check cycle)` : ''], ['Took', ms(e.ms)], ['By', esc(e.source || '')], ['Level', esc(e.level)]]));
     if (e.type === 'ai') {
-      parts.push(kv([['Model', d.provider ? `${esc(d.provider)} · ${esc(d.model || '')}` : ''], ['Tokens', d.usage ? `${d.usage.in ?? '?'} in, ${d.usage.out ?? '?'} out` : ''], ['Asked', esc(d.purpose === 'calls' ? 'Which trade calls does this post make?' : d.purpose === 'chat' ? 'Build or change the board (chat)' : `Does this post say: “${d.statement || ''}”?`)], ['Filters', d.filters ? esc([d.filters.assets?.length ? `only ${d.filters.assets.join(', ')}` : 'any coin', d.filters.sides?.length ? d.filters.sides.join('/') : 'all directions', `confidence ≥ ${d.filters.minConfidence}`].join(' · ')) : ''], ['Read earlier', d.cached ? 'yes: the answer was reused, no new AI cost' : '']]));
+      parts.push(kv([['Model', d.provider ? `${esc(d.provider)} · ${esc(d.model || '')}` : ''], ['Tokens', d.usage ? `${Number(d.usage.in) || '?'} in, ${Number(d.usage.out) || '?'} out` : ''], ['Asked', esc(d.purpose === 'calls' ? 'Which trade calls does this post make?' : d.purpose === 'chat' ? 'Build or change the board (chat)' : `Does this post say: “${d.statement || ''}”?`)], ['Filters', d.filters ? esc([d.filters.assets?.length ? `only ${d.filters.assets.join(', ')}` : 'any coin', d.filters.sides?.length ? d.filters.sides.join('/') : 'all directions', `confidence ≥ ${d.filters.minConfidence}`].join(' · ')) : ''], ['Read earlier', d.cached ? 'yes: the answer was reused, no new AI cost' : '']]));
       parts.push(post(d.post));
       if (d.message) parts.push(`<div class="au-sec"><h4>Your message</h4><blockquote>${esc(d.message)}</blockquote></div>`);
       if (d.kept) parts.push(`<div class="au-sec"><h4>Calls kept${d.droppedByFilters ? ` (${d.droppedByFilters} dropped by the filters)` : ''}</h4>${d.kept.length ? `<pre>${json(d.kept)}</pre>` : '<p class="muted">None.</p>'}${d.reason ? `<p>${esc(d.reason)}</p>` : ''}</div>`);
@@ -176,7 +176,8 @@ export async function openAudit(opts = {}) {
     if (!e) return;
     const openNow = r.nextElementSibling?.classList.contains('au-detail');
     if (openNow) { r.nextElementSibling.remove(); r.setAttribute('aria-expanded', 'false'); return; }
-    r.insertAdjacentHTML('afterend', detail(e));
+    // reviewed: every value in detail() goes through esc(), json() or safeUrl(); numbers are forced with Number()
+    r.insertAdjacentHTML('afterend', detail(e)); // nosemgrep
     r.setAttribute('aria-expanded', 'true');
   };
   list.addEventListener('click', async (ev) => {
