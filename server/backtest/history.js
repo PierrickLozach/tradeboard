@@ -114,7 +114,20 @@ async function ccxtHistory(e, sym, tf, from, to) {
 function cacheFile(dir, key) { return path.join(dir, key.replace(/[^a-z0-9_.-]/gi, '_') + '.json'); }
 function readCache(dir, key) { try { return JSON.parse(fs.readFileSync(cacheFile(dir, key), 'utf8')); } catch { return { posts: {}, ranges: [] }; } }
 function writeCache(dir, key, c) { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.writeFileSync(cacheFile(dir, key), JSON.stringify(c), { mode: 0o600 }); }
-const covered = (ranges, from, to) => ranges.some(([a, b]) => a <= from && b >= to);
+// the parts of [from, to] not covered yet (only those are fetched)
+export function gaps(ranges, from, to) {
+  const out = [];
+  let cur = from;
+  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) {
+    if (b <= cur) continue;
+    if (a >= to) break;
+    if (a > cur) out.push([cur, Math.min(a, to)]);
+    cur = Math.max(cur, b);
+    if (cur >= to) break;
+  }
+  if (cur < to) out.push([cur, to]);
+  return out.filter(([a, b]) => b - a > 1000);
+}
 function addRange(ranges, from, to) {
   const all = [...ranges, [from, to]].sort((x, y) => x[0] - y[0]);
   const out = [];
@@ -135,16 +148,22 @@ export async function postHistory(cfg, from, to, { fetchImpl = fetch, x = {}, ca
     for (const h of handles) {
       const key = `x-${src}-${h.toLowerCase()}`;
       const cache = readCache(cacheDir, key);
-      if (!covered(cache.ranges, from, to)) {
+      const todo = gaps(cache.ranges, from, to);
+      if (todo.length) {
         onProgress(`Reading @${h}'s posts from X…`);
-        const got = src === 'xapi' ? await xApiHistory(h, from, to, fetchImpl, x.bearerToken, maxPosts) : await twapiHistory(h, from, to, fetchImpl, x.twitterapiKey, maxPosts);
-        for (const p of got.items) cache.posts[p.id] = p;
-        cache.ranges = got.truncated ? cache.ranges : addRange(cache.ranges, from, to);
-        cache.userId = got.userId || cache.userId;
-        writeCache(cacheDir, key, cache);
-        fetched += got.items.length;
-        cost += src === 'xapi' ? got.items.length * X_POST_PRICE + (got.lookups || 0) * 0.01 : Math.max(got.pages, Math.ceil(got.items.length)) * TWAPI_POST_PRICE;
-        if (got.truncated) notes.push(`@${h}: stopped at ${maxPosts} posts (the limit set for this backtest); older posts in the window were not read`);
+        let left = maxPosts;
+        for (const [a, b] of todo.reverse()) {
+          if (left <= 0) break;
+          const got = src === 'xapi' ? await xApiHistory(h, a, b, fetchImpl, x.bearerToken, left) : await twapiHistory(h, a, b, fetchImpl, x.twitterapiKey, left);
+          for (const p of got.items) cache.posts[p.id] = p;
+          if (!got.truncated) cache.ranges = addRange(cache.ranges, a, b);
+          cache.userId = got.userId || cache.userId;
+          writeCache(cacheDir, key, cache);
+          fetched += got.items.length; left -= got.items.length;
+          cost += src === 'xapi' ? got.items.length * X_POST_PRICE + (got.lookups || 0) * 0.01 : Math.max(got.pages, got.items.length) * TWAPI_POST_PRICE;
+          if (got.truncated) notes.push(`@${h}: stopped at ${maxPosts} posts (the limit set for this backtest); older posts in the window were not read`);
+        }
+        if (todo.length && Object.values(cache.posts).some((p) => p.at >= from && p.at <= to) && fetched < Object.values(cache.posts).filter((p) => p.at >= from && p.at <= to).length) notes.push(`@${h}: the rest of the posts came from the local cache, no X cost`);
       } else notes.push(`@${h}: posts read from the local cache, no X cost`);
       items.push(...Object.values(cache.posts).filter((p) => p.at >= from && p.at <= to));
     }

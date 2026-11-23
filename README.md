@@ -92,7 +92,9 @@ Public **Telegram channels** (`t.me/<name>`) are read with no key.
    - every trade with the post behind it;
    - the calls the AI found, the ones not followed and why, and how it was computed.
 
-**Costs:** posts read from X are cached in `data/cache/history`, so running the same days again is free. The X API costs $0.005 per post (DrProfitCrypto: 33 posts over 30 days ≈ $0.17). The AI reads each post once.
+**What if:** ask the chat "backtest 180 days with 10x on BTC only" and the settings are changed on a copy for that run only; the board keeps its own (the API takes `changes: [{id, config}]`). The result says what was changed.
+
+**Costs:** posts read from X are cached (only the minutes not read yet are fetched again) in `data/cache/history`, so running the same days again is free. The X API costs $0.005 per post (DrProfitCrypto: 33 posts over 30 days ≈ $0.17). The AI reads each post once.
 
 **Limits:**
 - Options have no free price history, so option actions are skipped.

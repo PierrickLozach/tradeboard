@@ -152,3 +152,38 @@ test('historical market: candles never include the future, aggregation to a larg
   assert.deepEqual(m.bar('BTC'), { t: T0 + 2 * H, o: 2, h: 4, l: 1.8, c: 3, v: 1 });
   assert.equal(m.bar('BTC', T0 + 2 * H + 1), null, 'no high/low from before the position was opened');
 });
+
+test('post cache: only the minutes not read yet are fetched again', async () => {
+  const { gaps } = await import('../server/backtest/history.js');
+  assert.deepEqual(gaps([], 0, 100000), [[0, 100000]]);
+  assert.deepEqual(gaps([[0, 90000]], 0, 100000), [[90000, 100000]], 'a later end: only the end');
+  assert.deepEqual(gaps([[50000, 100000]], 0, 100000), [[0, 50000]], 'an earlier start: only the start');
+  assert.deepEqual(gaps([[0, 100000]], 10000, 90000), [], 'inside: nothing');
+  assert.deepEqual(gaps([[20000, 40000], [60000, 80000]], 0, 100000), [[0, 20000], [40000, 60000], [80000, 100000]]);
+});
+
+test('what-if backtest: settings changed on a copy, the board itself untouched', async () => {
+  const { createApp } = await import('../server/index.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-bt-api-'));
+  process.env.TB_TEST_HISTORY = '1';
+  const tb = createApp({ dataDir: dir, startEngine: false });
+  delete process.env.TB_TEST_HISTORY;
+  const srv = tb.app.listen(0, '127.0.0.1'); await new Promise((r) => srv.once('listening', r));
+  const B = `http://127.0.0.1:${srv.address().port}`;
+  const j = async (m, p, b) => (await fetch(B + p, { method: m, headers: { 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined })).json();
+  try {
+    const b = await j('POST', '/api/boards', {});
+    await j('PUT', `/api/boards/${b.id}/graph`, { nodes: [{ id: 's', type: 'signal', config: { kind: 'price', asset: 'BTC', op: 'below', value: 70000 } }, { id: 't', type: 'trigger', config: { when: 'anytime' } }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'long', leverage: 5, amount: { type: 'usd', value: 100 }, stopLossPct: 5 } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+    const job = await j('POST', `/api/boards/${b.id}/backtest`, { days: 3, changes: [{ id: 'a', config: { leverage: 10 } }] });
+    let st;
+    for (let i = 0; i < 100; i++) { await new Promise((r) => setTimeout(r, 100)); st = await j('GET', '/api/backtest-jobs/' + job.id); if (st.status !== 'running') break; }
+    assert.equal(st.status, 'done', st.error);
+    const r = await j('GET', '/api/backtests/' + st.resultId);
+    assert.equal(r.params.label, '10×');
+    assert.ok(r.trades.length > 0 && r.trades.every((t) => t.leverage === 10));
+    const after = await j('GET', '/api/boards/' + b.id);
+    assert.equal(after.nodes.find((n) => n.id === 'a').config.leverage, 5, 'the board keeps its leverage');
+    const bad = await fetch(`${B}/api/boards/${b.id}/backtest`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ days: 3, changes: [{ id: 'nope', config: {} }] }) });
+    assert.equal(bad.status, 400);
+  } finally { srv.close(); tb.shutdown(); }
+});

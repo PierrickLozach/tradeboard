@@ -141,7 +141,7 @@ class TimeCatalog {
 }
 
 // ------------------------------------------------------------------ the run
-export async function runBacktest({ board, days = 30, from, to, startBalance = 10000, latencySeconds = 60, maxPosts = 400, main, cacheDir, fetchImpl = fetch, onProgress = () => {}, loader, postsLoader = postHistory, oddsLoader = oddsHistory }) {
+export async function runBacktest({ board, days = 30, from, to, startBalance = 10000, latencySeconds = 60, maxPosts = 400, label = '', main, cacheDir, fetchImpl = fetch, onProgress = () => {}, loader, postsLoader = postHistory, oddsLoader = oddsHistory }) {
   to = Math.min(Number(to) || Date.now(), Date.now());
   from = Number(from) || to - Math.max(1, Number(days) || 30) * 864e5;
   if (!(to - from >= 3600000)) throw new HistoryError('The period must be at least an hour');
@@ -307,7 +307,7 @@ export async function runBacktest({ board, days = 30, from, to, startBalance = 1
   notes.push('Fees: 0.05% per order. Fills at the candle price, no slippage or funding rates beyond that.');
   return {
     id: 'bt_' + crypto.randomBytes(5).toString('hex'), boardId: board.id, boardName: board.name, at: Date.now(),
-    params: { from, to, days: round2((to - from) / 864e5), startBalance, latencySeconds, maxPosts, timeframe: baseTf },
+    params: { from, to, days: round2((to - from) / 864e5), startBalance, latencySeconds, maxPosts, timeframe: baseTf, label },
     summary, equity: equity.map(([t, v]) => [t, round2(v)]), benchmark: benchmark?.curve || null, trades: trades.slice(0, 500), calls: calls.slice(0, 300), skipped: skipped.slice(0, 300), notes: [...new Set(notes)]
   };
 }

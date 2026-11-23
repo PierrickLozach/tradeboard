@@ -379,13 +379,35 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   // the browser test supplies made-up history (no network); never set outside tests
   const testHistory = process.env.TB_TEST_HISTORY === '1' ? { loader: async (a, from, to) => { const c = []; for (let t = Math.floor(from / 36e5) * 36e5, i = 0; t < to; t += 36e5, i++) { const px = 68000 + 2500 * Math.sin(i / 9) - i * 4; c.push({ t, o: px, h: px * 1.004, l: px * 0.996, c: px * (1 + Math.sin(i) / 400) }); } return { candles: c, source: 'test candles', tf: '1h' }; } } : null;
   const btSummary = (r) => ({ id: r.id, boardId: r.boardId, at: r.at, params: r.params, summary: r.summary });
+  // "what if" settings for one backtest: [{id, config}] merged onto a copy of the board; the board itself is not changed
+  function variantOf(b, changes) {
+    if (!Array.isArray(changes) || !changes.length) return { board: b, label: '' };
+    const v = structuredClone(b);
+    const words = [];
+    for (const ch of changes.slice(0, 20)) {
+      const i = v.nodes.findIndex((n) => n.id === ch?.id);
+      if (i < 0 || !ch.config || typeof ch.config !== 'object') throw err(`No block ${ch?.id} on this board`, 400);
+      const old = v.nodes[i];
+      v.nodes[i] = normalizeNode({ id: old.id, type: old.type, x: old.x, y: old.y, config: ch.config }, old);
+      const c = ch.config;
+      if (c.leverage != null) words.push(`${v.nodes[i].config.leverage}×`);
+      if (c.assets) words.push(c.assets.length ? `${c.assets.join(', ')} only` : 'any coin');
+      if (c.amount) words.push(`$${v.nodes[i].config.amount.value}${v.nodes[i].config.amount.type === 'pct' ? '%' : ''} per trade`);
+      if (c.stopLossPct !== undefined) words.push(c.stopLossPct == null ? 'no stop' : `stop −${c.stopLossPct}%`);
+      if (c.takeProfitPct !== undefined) words.push(c.takeProfitPct == null ? 'no target' : `target +${c.takeProfitPct}%`);
+      if (c.sides) words.push(c.sides.join(' + '));
+      if (c.minConfidence != null) words.push(`AI confidence ≥ ${c.minConfidence}`);
+    }
+    return { board: v, label: words.length ? words.join(', ') : 'modified copy' };
+  }
   function startBacktest(b, opts = {}) {
     const running = [...jobs.values()].find((j) => j.boardId === b.id && j.status === 'running');
     if (running) return running;
+    const variant = variantOf(b, opts.changes);
     const job = { id: 'job_' + uid(), boardId: b.id, status: 'running', phase: 'Starting', progress: 0, startedAt: Date.now(), params: opts };
     jobs.set(job.id, job);
     const send = () => emit({ type: 'backtest', job: { ...job, result: undefined } });
-    runBacktest({ board: b, ...opts, ...(testHistory || {}), main: engine, cacheDir: path.join(dataDir, 'cache', 'history'), fetchImpl, onProgress: ({ phase, progress }) => { job.phase = phase; job.progress = progress; send(); } })
+    runBacktest({ board: variant.board, ...opts, label: variant.label, ...(testHistory || {}), main: engine, cacheDir: path.join(dataDir, 'cache', 'history'), fetchImpl, onProgress: ({ phase, progress }) => { job.phase = phase; job.progress = progress; send(); } })
       .then((r) => {
         job.status = 'done'; job.progress = 1; job.phase = 'Done'; job.resultId = r.id;
         const dir = path.join(dataDir, 'backtests');
@@ -405,7 +427,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.post('/api/boards/:id/backtest', wrap((req) => {
     const b = getBoard(req.params.id);
     const q = req.body || {};
-    const job = startBacktest(b, { days: Number(q.days) || 30, from: q.from ? Date.parse(q.from) : undefined, to: q.to ? Date.parse(q.to) : undefined, startBalance: Math.max(100, Number(q.startBalance) || 10000), latencySeconds: Math.max(0, Math.min(3600, Number(q.latencySeconds ?? 60))), maxPosts: Math.max(10, Math.min(3000, Number(q.maxPosts) || 400)) });
+    const job = startBacktest(b, { days: Number(q.days) || 30, from: q.from ? Date.parse(q.from) : undefined, to: q.to ? Date.parse(q.to) : undefined, startBalance: Math.max(100, Number(q.startBalance) || 10000), latencySeconds: Math.max(0, Math.min(3600, Number(q.latencySeconds ?? 60))), maxPosts: Math.max(10, Math.min(3000, Number(q.maxPosts) || 400)), changes: q.changes });
     return { ...job };
   }));
   app.get('/api/backtest-jobs/:id', wrap((req) => { const j = jobs.get(req.params.id); if (!j) throw err('Job not found', 404); return j; }));
@@ -440,9 +462,9 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     if (r.status) setStatus(b, r.status);
     if (r.backtest && b.nodes.some((n) => n.type === 'action')) {
       const days = Math.max(1, Math.min(365, Number(r.backtest.days) || 30));
-      startBacktest(b, { days, startBalance: Number(r.backtest.startBalance) || 10000, onDone: (res) => {
+      startBacktest(b, { days, startBalance: Number(r.backtest.startBalance) || 10000, changes: r.backtest.changes, maxPosts: Math.min(3000, Math.max(400, days * 4)), onDone: (res) => {
         const s = res.summary;
-        b.chat.push({ role: 'assistant', at: Date.now(), backtestId: res.id, text: `Backtest over the last ${days} days: ${s.verdict.text}\n\n${s.trades} trade${s.trades === 1 ? '' : 's'} (${s.wins} won, ${s.losses} lost${s.openAtEnd ? `, ${s.openAtEnd} still open` : ''})${s.postsRead ? `, ${s.postsRead} posts read, ${s.calls} trade calls found` : ''}.` });
+        b.chat.push({ role: 'assistant', at: Date.now(), backtestId: res.id, text: `Backtest over the last ${days} days${res.params.label ? ` (${res.params.label}; the board itself is unchanged)` : ''}: ${s.verdict.text}\n\n${s.trades} trade${s.trades === 1 ? '' : 's'} (${s.wins} won, ${s.losses} lost${s.openAtEnd ? `, ${s.openAtEnd} still open` : ''})${s.postsRead ? `, ${s.postsRead} posts read, ${s.calls} trade calls found` : ''}.` });
         touch(b);
       }, onError: (e) => { b.chat.push({ role: 'assistant', at: Date.now(), error: true, text: `The backtest failed: ${e.message}` }); touch(b); } });
       reply += `\n\nRunning a backtest over the last ${days} days; the result will appear here in a moment.`;

@@ -71,7 +71,7 @@ async function poll(el, id) {
 async function loadHistory(el, board) {
   const list = await api(`/api/boards/${board.id}/backtests`).catch(() => []);
   const box = el.querySelector('.bt-history');
-  box.innerHTML = list.length ? `<div class="section-title">Past backtests</div>${list.map((r) => `<button class="bt-past" data-id="${r.id}"><span>${when(r.at)} · ${Math.round(r.params.days)} days</span><b class="${r.summary.pnl >= 0 ? 'up' : 'down'}">${r.summary.pnl >= 0 ? '+' : '−'}${money(Math.abs(r.summary.pnl), 2)} (${r.summary.returnPct >= 0 ? '+' : ''}${r.summary.returnPct}%)</b><span class="muted">${r.summary.trades} trades</span></button>`).join('')}` : '';
+  box.innerHTML = list.length ? `<div class="section-title">Past backtests</div>${list.map((r) => `<button class="bt-past" data-id="${r.id}"><span>${when(r.at)} · ${Math.round(r.params.days)} days${r.params.label ? ` · ${esc(r.params.label)}` : ''}</span><b class="${r.summary.pnl >= 0 ? 'up' : 'down'}">${r.summary.pnl >= 0 ? '+' : '−'}${money(Math.abs(r.summary.pnl), 2)} (${r.summary.returnPct >= 0 ? '+' : ''}${r.summary.returnPct}%)</b><span class="muted">${r.summary.trades} trades</span></button>`).join('')}` : '';
   box.onclick = (e) => { const b = e.target.closest('[data-id]'); if (b) showResult(el, b.dataset.id); };
 }
 
@@ -85,7 +85,7 @@ async function showResult(el, id) {
   const stat = (label, value, cls = '') => `<div class="bt-stat"><span>${esc(label)}</span><b class="${cls}">${value}</b></div>`;
   body.innerHTML = `
     <div class="bt-verdict ${s.verdict.tone}">${esc(s.verdict.text)}</div>
-    <div class="muted bt-period">${new Date(p.from).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} → ${new Date(p.to).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} · start ${money(p.startBalance, 0)} · reaction ${p.latencySeconds} s · ${esc(p.timeframe)} candles</div>
+    ${p.label ? `<div class="callout blue">Tested with: <b>${esc(p.label)}</b>. The board itself was not changed.</div>` : ''}<div class="muted bt-period">${new Date(p.from).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} → ${new Date(p.to).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} · start ${money(p.startBalance, 0)} · reaction ${p.latencySeconds} s · ${esc(p.timeframe)} candles</div>
     <div class="bt-stats">
       ${stat('Profit / loss', `${sign(s.pnl)}${money(Math.abs(s.pnl), 2)}`, s.pnl >= 0 ? 'up' : 'down')}
       ${stat('Return', pct(s.returnPct), s.returnPct >= 0 ? 'up' : 'down')}
