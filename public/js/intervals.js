@@ -10,8 +10,11 @@ export function checkEvery(cfg, settings) {
   return POLLED_KINDS.includes(cfg.kind) ? appDefault(settings) : null;
 }
 // <option>s: "Default (5 min)" then the choices; the value is seconds, '' = the app default
-export function everyOptions(cfg, settings, { withDefault = true } = {}) {
+export function everyOptions(cfg, settings, { withDefault = true, compact = false } = {}) {
   const own = Number(cfg.everySeconds) || 0;
   const list = [...new Set([...CHECK_CHOICES, ...(own ? [own] : [])])].sort((a, b) => a - b);
-  return (withDefault ? `<option value="" ${own ? '' : 'selected'}>Default (${everyLabel(appDefault(settings))})</option>` : '') + list.map((s) => `<option value="${s}" ${own === s ? 'selected' : ''}>Every ${everyLabel(s)}</option>`).join('');
+  const d = appDefault(settings);
+  const def = compact ? everyLabel(d) : `Default (${everyLabel(d)})`;
+  const shown = compact && withDefault ? list.filter((s) => s !== d || own === d) : list;
+  return (withDefault ? `<option value="" ${own ? '' : 'selected'}>${def}</option>` : '') + shown.map((s) => `<option value="${s}" ${own === s ? 'selected' : ''}>${compact ? '' : 'Every '}${everyLabel(s)}</option>`).join('');
 }

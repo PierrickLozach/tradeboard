@@ -2,7 +2,7 @@
 import { checkEvery, everyOptions, everyLabel, POLLED_KINDS } from './intervals.js';
 import { esc, num, money, when, ago } from './ui.js';
 
-export const WIDTH = { signal: 272, trigger: 342, action: 312 };
+export const WIDTH = { signal: 296, trigger: 342, action: 312 };
 export const PORT_Y = 79; // centre of the dot from the top of the block (the dot is at top: 72px, 14 px tall, inside a 1.5 px border)
 const COIN_COLORS = { BTC: '#f7931a', ETH: '#627eea', SOL: '#14f195', XRP: '#23292f', DOGE: '#c2a633', BNB: '#f3ba2f', ADA: '#0033ad', AVAX: '#e84142', LINK: '#2a5ada', DOT: '#e6007a', LTC: '#345d9d', TON: '#0098ea', SUI: '#4da2ff', PEPE: '#3d9b3d' };
 
@@ -45,8 +45,8 @@ export function signalText(c) {
 const OUTLET_NAMES = { bloomberg: 'Bloomberg', reuters: 'Reuters', wsj: 'WSJ', ft: 'FT', cnbc: 'CNBC', ap: 'AP' };
 const shortUrl = (u) => { try { const x = new URL(u); return x.host + (x.pathname.length > 1 ? x.pathname.slice(0, 24) : ''); } catch { return u || 'feed'; } };
 
-const head = (label, badge, extra = '') => `<div class="head" data-drag><div class="grow">${label}${badge || ''}</div>${extra}
-  <button data-act="audit-node" title="What this block did" aria-label="What this block did">☰</button><button data-act="edit-node" title="Edit" aria-label="Edit">✎</button><button data-act="dup-node" title="Duplicate" aria-label="Duplicate">⧉</button><button data-act="del-node" title="Delete" aria-label="Delete">✕</button></div>`;
+const head = (label, badge, extra = '') => `<div class="head" data-drag><div class="grow">${label}${badge || ''}</div>${extra}<span class="tools">
+  <button data-act="audit-node" title="What this block did" aria-label="What this block did">☰</button><button data-act="edit-node" title="Edit" aria-label="Edit">✎</button><button data-act="dup-node" title="Duplicate" aria-label="Duplicate">⧉</button><button data-act="del-node" title="Delete" aria-label="Delete">✕</button></span></div>`;
 const ports = (type) => (type === 'signal' ? '<div class="port out" data-port="out"></div>' : type === 'trigger' ? '<div class="port in" data-port="in"></div><div class="port out" data-port="out"></div>' : '<div class="port in" data-port="in"></div>');
 
 // the app settings, for the default check interval (set by app.js)
@@ -54,19 +54,31 @@ let SETTINGS = {};
 export const setCardSettings = (s) => { SETTINGS = s || {}; };
 const ctxSettings = () => SETTINGS;
 const nextIn = (t) => { const s = Math.max(0, Math.round((t - Date.now()) / 1000)); return s < 60 ? `${s} s` : `${Math.round(s / 60)} min`; };
-const statusBadge = (st, board) => (st.error ? '<span class="badge red">Error</span>' : board.status === 'on' ? '<span class="badge green">Live</span>' : '<span class="badge">Idle</span>');
+// one dot instead of a word: green = watching, red = error, grey = board Off
+const statusBadge = (st, board) => (st.error ? '<span class="dot red" title="Error: the last check failed" aria-label="Error"></span>' : board.status === 'on' ? '<span class="dot green" title="Live: watching" aria-label="Live"></span>' : '<span class="dot" title="Idle: the board is Off" aria-label="Idle"></span>');
+const strip = (h) => String(h).replace(/<[^>]+>/g, '').replace(/&[a-z#0-9]+;/gi, ' ').replace(/[“”"'’]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+// the source line only when it says more than the title
+const detailLine = (n, html) => (strip(html) === strip(n.title) || strip(n.title).includes(strip(html)) ? '' : `<div class="detail" title="${esc(strip(html))}">${html}</div>`);
+// one status line: when it was checked, and how often (the menu changes it)
+function meta(c, st, board, lead = '') {
+  const polled = POLLED_KINDS.includes(c.kind);
+  const when2 = board.status !== 'on' ? 'Off' : st.lastFetch || st.lastCheck ? `Checked ${ago(st.lastFetch || st.lastCheck)}` : 'First check soon';
+  const menu = polled ? `Every <select class="inline-select" data-field="everySeconds" aria-label="How often to check" title="${Number(c.everySeconds) ? 'Set for this signal' : 'The app default (Settings → Data sources)'}">${everyOptions(c, ctxSettings(), { compact: true })}</select> · ` : '';
+  return `<div class="meta every-row">${menu}${polled ? when2.replace(/^Checked/, 'checked') : when2}${lead ? ' · ' + lead.replace(/ · $/, '') : ''}</div>`;
+}
 function callsCard(n, board, badge) {
   const c = n.config, st = n.state || {};
-  const calls = (st.recentCalls || []).slice(0, 3);
-  const posts = (st.recentPosts || []).filter((p) => !p.calls?.length).slice(0, 1);
-  const every = checkEvery(c, ctxSettings());
-  const watching = c.kind === 'webhook' ? (board.status === 'on' ? 'Listening for calls to the webhook' : 'Not listening (board Off)') : `${board.status === 'on' ? 'Checking' : 'Will check'} <select class="inline-select" data-field="everySeconds" aria-label="How often to check">${everyOptions(c, ctxSettings())}</select>${board.status === 'on' && st.lastFetch ? ` · last ${ago(st.lastFetch)}${every ? ` · next in ${nextIn(st.lastFetch + every * 1000)}` : ''}` : board.status === 'on' ? '' : ' (board Off)'}`;
-  return `${ports('signal')}${head('Signal', '')}
-    <div class="title">${esc(n.title)}</div>
-    <div class="src"><div class="ico">${ICON[c.kind] || '?'}</div><div class="txt">${signalText(c)}</div>${badge}</div>
-    ${calls.length ? `<div class="calls">${calls.map((k) => `<div class="call ${k.action}"><b>${callText(k)}</b><div class="q">“${esc((k.post?.text || '').slice(0, 110))}”${k.post?.url ? ` <a href="${esc(k.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''} · ${ago(k.post?.at || st.lastMatch?.matchedAt)}</div></div>`).join('')}</div>` : '<div class="state">No call yet</div>'}
-    ${posts.length ? `<div class="result">Latest post, no call: “${esc(posts[0].text.slice(0, 90))}”</div>` : ''}
-    <div class="result every-row">${watching}</div>
+  const k = (st.recentCalls || [])[0];
+  const more = Math.max(0, (st.recentCalls || []).length - 1);
+  const last = k
+    ? `<div class="calls"><div class="call ${k.action}"><b>${callText(k)}</b><div class="q" title="${esc(k.post?.text || '')}">“${esc((k.post?.text || '').slice(0, 160))}”</div><div class="when">${ago(k.post?.at || st.lastMatch?.matchedAt)}${k.post?.url ? ` · <a href="${esc(k.post.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}${more ? ` · ${more} earlier` : ''}</div></div></div>`
+    : '<div class="state">No call yet</div>';
+  const only = c.assets?.length ? `<span class="badge" title="Only calls on ${esc(c.assets.join(', '))} are followed">${esc(c.assets.join(', '))} only</span>` : '';
+  const lead = '';
+  return `${ports('signal')}${head('Signal', badge + only)}
+    <div class="title"><span class="ico">${ICON[c.kind] || '?'}</span>${esc(n.title)}</div>
+    ${last}
+    ${c.kind === 'webhook' ? `<div class="meta">${board.status === 'on' ? 'Listening' : 'Off'}${st.lastFetch ? ` · last call ${ago(st.lastFetch)}` : ''}</div>` : meta(c, st, board, lead)}
     ${st.error ? `<div class="note">${esc(st.error)}</div>` : ''}`;
 }
 
@@ -75,28 +87,27 @@ export function signalCard(n, board) {
   const isText = ['x', 'telegram', 'rss', 'news', 'webhook'].includes(c.kind);
   if (isText && c.mode === 'calls') return callsCard(n, board, statusBadge(st, board));
   if (c.kind === 'odds') {
-    return `${ports('signal')}${head('Signal', '')}<div class="title">${esc(n.title)}</div>
-      <div class="src"><div class="ico">${c.venue === 'kalshi' ? 'K' : 'P'}</div><div class="txt">${signalText(c)}</div>${statusBadge(st, board)}</div>
-      <div class="state ${st.value ? 'yes' : ''}">${st.chance != null ? `${esc(c.outcome)} ${(st.chance * 100).toFixed(st.chance < 0.1 ? 1 : 0)}%` : st.value ? 'Yes' : 'Not yet'}</div>
-      <div class="result">${st.value ? 'Condition met' : 'Not yet'}${st.lastCheck ? ' · ' + ago(st.lastCheck) : ''}${st.closed ? ' · market closed' : ''}</div>${st.error ? `<div class="note">${esc(st.error)}</div>` : ''}`;
+    return `${ports('signal')}${head('Signal', statusBadge(st, board))}<div class="title"><span class="ico">${c.venue === 'kalshi' ? 'K' : 'P'}</span>${esc(n.title)}</div>
+      ${detailLine(n, signalText(c))}
+      <div class="state ${st.value ? 'yes' : ''}">${st.chance != null ? `${esc(c.outcome)} ${(st.chance * 100).toFixed(st.chance < 0.1 ? 1 : 0)}%` : st.value ? 'Yes' : 'Not yet'}<small>${st.value ? 'met' : `goal ${OPS[c.op].replace('crosses ', '')} ${c.pct}%`}</small></div>
+      ${meta(c, st, board, st.closed ? 'Market closed · ' : '')}${st.error ? `<div class="note">${esc(st.error)}</div>` : ''}`;
   }
   if (c.kind === 'earnings' || c.kind === 'earnings_call') {
     const nr = st.nextReport;
-    return `${ports('signal')}${head('Signal', '')}<div class="title">${esc(n.title)}</div>
-      <div class="src"><span class="lg"><img alt="" src="/api/logo/stock/${encodeURIComponent(c.symbol)}"></span><div class="txt">${signalText(c)}</div>${statusBadge(st, board)}</div>
-      ${st.lastMatch ? `<div class="state yes">Yes</div><div class="result">${esc(st.lastMatch.reason || '')}${st.lastMatch.url ? ` · <a href="${esc(st.lastMatch.url)}" target="_blank" rel="noopener noreferrer">${c.kind === 'earnings' ? 'release' : 'transcript'}</a>` : ''} · ${ago(st.lastMatch.matchedAt)}</div>` : '<div class="state">Not yet</div>'}
-      <div class="result">${nr ? `Next report ${new Date(nr.date + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}${nr.time ? ' · ' + esc(nr.time) : ''}${nr.epsForecast != null ? ` · EPS est. $${nr.epsForecast}` : ''}` : esc(st.detail || (board.status === 'on' ? 'Watching SEC filings' : 'Not watching (board Off)'))}</div>
-      ${st.lastNoMatch && !st.lastMatch ? `<div class="result">Last report: ${esc(st.lastNoMatch.reason)}</div>` : ''}${st.error ? `<div class="note">${esc(st.error)}</div>` : ''}`;
+    const next = nr ? `Next report ${new Date(nr.date + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}${nr.epsForecast != null ? ` (EPS est. $${nr.epsForecast})` : ''}` : board.status === 'on' ? 'Watching SEC filings' : 'Off';
+    return `${ports('signal')}${head('Signal', statusBadge(st, board))}<div class="title"><span class="lg"><img alt="" src="/api/logo/stock/${encodeURIComponent(c.symbol)}"></span>${esc(n.title)}</div>
+      ${detailLine(n, signalText(c))}
+      ${st.lastMatch ? `<div class="state yes">Yes<small title="${esc(st.lastMatch.reason || '')}">${ago(st.lastMatch.matchedAt)}${st.lastMatch.url ? ` · <a href="${esc(st.lastMatch.url)}" target="_blank" rel="noopener noreferrer">${c.kind === 'earnings' ? 'release' : 'transcript'}</a>` : ''}</small></div>` : `<div class="state" ${st.lastNoMatch ? `title="Last report: ${esc(st.lastNoMatch.reason)}"` : ''}>Not yet</div>`}
+      <div class="meta">${next}</div>${st.error ? `<div class="note">${esc(st.error)}</div>` : ''}`;
   }
-  const status = st.error ? '<span class="badge red">Error</span>' : board.status === 'on' ? '<span class="badge green">Live</span>' : '<span class="badge">Idle</span>';
   let state;
-  if (isText) state = st.lastMatch ? `<div class="state yes">Yes</div><div class="result">“${esc(st.lastMatch.text.slice(0, 140))}”${st.lastMatch.url ? ` · <a href="${esc(st.lastMatch.url)}" target="_blank" rel="noopener noreferrer">open</a>` : ''} · ${ago(st.lastMatch.matchedAt)}</div>` : '<div class="state">Not yet</div>';
-  else state = st.lastCheck ? `<div class="state ${st.value ? 'yes' : ''}">${st.value ? 'Yes' : 'Not yet'}</div><div class="result">${esc(st.detail || '')} · ${ago(st.lastCheck)}</div>` : '<div class="state">Not yet</div>';
-  const latest = isText && st.latest && !st.lastMatch ? `<div class="result">Latest: “${esc(st.latest.text.slice(0, 100))}”</div>` : '';
-  return `${ports('signal')}${head('Signal', '')}
-    <div class="title">${esc(n.title)}</div>
-    <div class="src"><div class="ico">${ICON[c.kind] || '?'}</div><div class="txt">${signalText(c)}</div>${status}</div>
-    ${state}${latest}${POLLED_KINDS.includes(c.kind) ? `<div class="result every-row">${board.status === 'on' ? 'Checking' : 'Will check'} <select class="inline-select" data-field="everySeconds" aria-label="How often to check">${everyOptions(c, ctxSettings())}</select>${board.status === 'on' && st.lastFetch ? ` · last ${ago(st.lastFetch)} · next in ${nextIn(st.lastFetch + checkEvery(c, ctxSettings()) * 1000)}` : ''}</div>` : ''}
+  if (isText) state = st.lastMatch ? `<div class="state yes">Yes<small>${ago(st.lastMatch.matchedAt)}${st.lastMatch.url ? ` · <a href="${esc(st.lastMatch.url)}" target="_blank" rel="noopener noreferrer">open</a>` : ''}</small></div><div class="quote" title="${esc(st.lastMatch.text)}">“${esc(st.lastMatch.text.slice(0, 160))}”</div>` : '<div class="state">Not yet</div>';
+  else state = `<div class="state ${st.value ? 'yes' : ''}">${st.value ? 'Yes' : 'Not yet'}${st.lastCheck && st.detail ? `<small>${esc(String(st.detail).split(' · ')[0])}</small>` : ''}</div>`;
+  return `${ports('signal')}${head('Signal', statusBadge(st, board))}
+    <div class="title"><span class="ico">${ICON[c.kind] || '?'}</span>${esc(n.title)}</div>
+    ${detailLine(n, signalText(c))}
+    ${state}
+    ${c.kind === 'time' ? '' : meta(c, st, board)}
     ${st.error ? `<div class="note">${esc(st.error)}</div>` : ''}`;
 }
 
@@ -104,7 +115,7 @@ export function triggerCard(n, board, index) {
   const c = n.config, st = n.state || {};
   const ins = board.edges.filter((e) => e.to === n.id).map((e) => board.nodes.find((x) => x.id === e.from)).filter(Boolean);
   const label = { waiting: 'Waiting', done: 'Fired', scheduled: 'Scheduled', expired: 'Expired' }[st.status] || 'Waiting';
-  const badge = `<span class="badge ${st.status === 'done' ? 'green' : st.status === 'expired' ? 'red' : ''}">${board.status === 'on' || st.status === 'done' ? label : 'Off'}</span>`;
+  const badge = `<span class="dot ${st.status === 'done' ? 'green' : st.status === 'expired' ? 'red' : board.status === 'on' ? 'green' : ''}" title="${board.status === 'on' || st.status === 'done' ? label : 'Off'}" aria-label="${board.status === 'on' || st.status === 'done' ? label : 'Off'}"></span>`;
   let sub;
   if (c.mode === 'schedule') {
     sub = `Acts ${scheduleText(c.schedule)}${ins.length ? ', when this is true' : ''}`;
@@ -113,14 +124,15 @@ export function triggerCard(n, board, index) {
   else sub = c.mode === 'every' ? `Fires every time this is true${c.cooldownMinutes ? ` (at most every ${every(c.cooldownMinutes)})` : ''}` : 'Fires once, when this is true';
   const conds = ins.length
     ? (ins.length > 1 ? `<div class="sub"><button class="unit" data-act="toggle-logic">${c.logic === 'any' ? 'Any of these' : 'All of these'}</button></div>` : '') +
-      ins.map((s) => s.config.mode === 'calls' ? `<div class="cond"><div class="ring ${s.state?.recentCalls?.length && board.status === 'on' ? 'yes' : ''}"></div><div>${s.config.kind === 'telegram' ? 't.me/' + esc(s.config.channel) + ' posts' : s.config.kind === 'x' ? '@' + esc(s.config.handle) + ' posts' : s.config.kind === 'webhook' ? 'The webhook receives' : s.config.kind === 'news' ? 'A headline holds' : 'The feed posts'} a trade call${s.config.assets?.length ? ' on ' + esc(s.config.assets.join(', ')) : ''}</div></div>` : `<div class="cond"><div class="ring ${s.state?.value || (s.state?.lastMatch && board.status === 'on' && Date.now() - s.state.lastMatch.matchedAt < 3600000) ? 'yes' : ''}"></div><div>${signalText(s.config)}</div></div>`).join('')
+      ins.map((s) => s.config.mode === 'calls' ? `<div class="cond"><div class="ring ${s.state?.recentCalls?.length && board.status === 'on' ? 'yes' : ''}"></div><div>${s.config.kind === 'telegram' ? 't.me/' + esc(s.config.channel) : s.config.kind === 'x' ? '@' + esc(s.config.handle) : s.config.kind === 'webhook' ? 'Webhook' : s.config.kind === 'news' ? 'Headline' : 'Feed'} calls a trade${s.config.assets?.length ? ' on ' + esc(s.config.assets.join(', ')) : ''}</div></div>` : `<div class="cond"><div class="ring ${s.state?.value || (s.state?.lastMatch && board.status === 'on' && Date.now() - s.state.lastMatch.matchedAt < 3600000) ? 'yes' : ''}"></div><div>${esc(s.title)}</div></div>`).join('')
     : c.mode === 'schedule' || c.from || c.until ? '' : '<div class="cond"><div class="ring"></div><div class="muted">Any time. Connect signals to add conditions.</div></div>';
   const timeRow = c.from || c.until ? `<div class="cond"><div class="ring ${c.from && Date.now() >= Date.parse(c.from) ? 'yes' : ''}"></div><div>${c.from ? 'From ' + when(Date.parse(c.from)) : ''}${c.from && c.until ? ' ' : ''}${c.until ? 'until ' + when(Date.parse(c.until)) : ''}</div></div>` : '';
-  const nextRow = c.mode === 'schedule' && n.next ? `<div class="result">Next: ${when(n.next)}${board.status !== 'on' ? ' (after you press Start)' : ''}</div>` : '';
-  const fired = st.fires ? `<div class="result">Fired ${st.fires} time${st.fires > 1 ? 's' : ''}, last ${ago(st.lastFired)}${st.status === 'done' ? ` · <button class="unit" data-act="rearm">re-arm</button>` : ''}</div>` : '';
+  const metaBits = [c.mode === 'schedule' && n.next ? `Next ${when(n.next)}${board.status !== 'on' ? ' (once On)' : ''}` : '', st.fires ? `Fired ${st.fires}×, last ${ago(st.lastFired)}` : ''].filter(Boolean);
+  const rearm = st.status === 'done' && st.fires ? ` · <button class="unit" data-act="rearm">re-arm</button>` : '';
   return `${ports('trigger')}${head(`Trigger ${index}`, badge)}
     <div class="sub">${sub}</div>${conds}${timeRow}
-    <div class="links"><button data-act="trigger-time">+ ${c.from || c.until ? 'Change the time' : 'Add a time'}</button><span class="sep">·</span><button data-act="trigger-mode" data-mode="schedule" class="${c.mode === 'schedule' ? 'on' : ''}">${c.mode === 'schedule' ? 'Change the schedule' : 'Repeat on a schedule'}</button>${c.mode === 'schedule' ? '' : `<span class="sep">·</span>${c.mode === 'every' ? '<button data-act="trigger-mode" data-mode="once">Fire once</button>' : '<button data-act="trigger-mode" data-mode="every">Fire every time</button>'}`}</div>${nextRow}${fired}`;
+    ${metaBits.length || rearm ? `<div class="meta">${metaBits.join(' · ')}${rearm}</div>` : ''}
+    <div class="links"><button data-act="trigger-time" title="${c.from || c.until ? 'Change when it may act' : 'Act only after or before a time'}">${c.from || c.until ? 'Time' : '+ Time'}</button><span class="sep">·</span><button data-act="trigger-mode" data-mode="schedule" class="${c.mode === 'schedule' ? 'on' : ''}" title="${c.mode === 'schedule' ? 'Change the schedule' : 'Repeat on a schedule'}">Schedule</button>${c.mode === 'schedule' ? '' : `<span class="sep">·</span>${c.mode === 'every' ? '<button data-act="trigger-mode" data-mode="once" title="Act only the first time">Fire once</button>' : '<button data-act="trigger-mode" data-mode="every" title="Act every time it becomes true">Fire every time</button>'}`}</div>`;
 }
 function followCard(n, board, ctx, acctBadge) {
   const c = n.config, st = n.state || {};
@@ -128,18 +140,19 @@ function followCard(n, board, ctx, acctBadge) {
   const pend = (board.pending || []).filter((w) => w.actionId === n.id);
   const lastAsset = pos[0]?.asset?.symbol || (board.nodes.find((x) => x.type === 'signal' && x.state?.recentCalls?.length)?.state.recentCalls[0]?.asset);
   const dirs = c.instrument === 'spot' ? 'Buy' : c.sides.length === 2 ? 'Long or short' : c.sides[0] === 'long' ? 'Long' : 'Short';
+  const rules = [c.followCloses ? 'closes when he closes' : null, c.followUpdates ? 'moves the stop when he does' : null, c.onOpposite === 'flip' ? 'flips on an opposite call' : c.onOpposite === 'close' ? 'closes on an opposite call' : null, c.waitForEntry ? `waits for his entry (up to ${c.entryWaitHours} h)` : null, c.useCallLeverage ? 'uses his leverage when he gives one' : null].filter(Boolean);
   return `${ports('action')}${head('Action', acctBadge)}
-    <div class="act-title">${dirs} <span class="coin any">?</span> the coin he calls</div>
-    <div class="kv"><span>Allocate <b>${c.amount.type === 'usd' ? '$' : ''}<input class="inline" size="${String(c.amount.value).length + 1}" data-field="amount" value="${c.amount.value}" inputmode="decimal" aria-label="Amount per trade">${c.amount.type === 'pct' ? '%' : ''}</b> <button class="unit" data-act="amount-unit">${c.amount.type === 'usd' ? 'dollars per trade' : '% of balance per trade'}</button></span></div>
-    <div class="kv"><span>Stop <b>${c.useCallLevels ? 'his, else ' : ''}−<input class="inline w40" size="${String(c.stopLossPct ?? 5).length + 1}" data-field="stopLossPct" value="${c.stopLossPct ?? ''}" placeholder="5" inputmode="decimal" aria-label="Fallback stop loss percent">%</b></span><span>Take <b>${c.useCallLevels ? 'his targets' : c.takeProfitPct ? '+' + c.takeProfitPct + '%' : '–'}</b></span></div>
-    <div class="kv muted">${[c.followCloses ? 'closes when he closes' : null, c.followUpdates ? 'moves the stop when he does' : null, c.onOpposite === 'flip' ? 'flips on an opposite call' : c.onOpposite === 'close' ? 'closes on an opposite call' : null, c.waitForEntry ? `waits for his entry (≤ ${c.entryWaitHours} h)` : null].filter(Boolean).join(' · ')}</div>
-    <div class="links"><button data-act="edit-node">Change how calls are followed</button></div>
+    <div class="act-title" title="${esc(rules.length ? 'Also: ' + rules.join(', ') : '')}">${dirs} <span class="coin any">?</span> the coin he calls</div>
+    <div class="kv"><span><b>${c.amount.type === 'usd' ? '$' : ''}<input class="inline" size="${String(c.amount.value).length + 1}" data-field="amount" value="${c.amount.value}" inputmode="decimal" aria-label="Amount per trade">${c.amount.type === 'pct' ? '%' : ''}</b> <button class="unit" data-act="amount-unit">${c.amount.type === 'usd' ? 'per trade' : 'of balance'}</button></span><span>Stop <b>${c.useCallLevels ? 'his or ' : ''}−<input class="inline w40" size="${String(c.stopLossPct ?? 5).length + 1}" data-field="stopLossPct" value="${c.stopLossPct ?? ''}" placeholder="5" inputmode="decimal" aria-label="Fallback stop loss percent">%</b></span><span>Target <b>${c.useCallLevels ? 'his' : c.takeProfitPct ? '+' + c.takeProfitPct + '%' : '–'}</b></span></div>
     ${lastAsset ? chart({ ...n, config: { asset: lastAsset } }, ctx) : ''}
-    ${c.instrument === 'spot' ? '' : `<div class="lev"><span>Leverage</span><input type="range" min="1" max="${Math.max(c.leverage, ctx.maxLeverage || 20)}" step="1" value="${c.leverage}" data-field="leverage" aria-label="Leverage"><b>${c.leverage}×</b></div>${c.useCallLeverage ? '<div class="result">Uses his leverage when he gives one (up to the Safety limit)</div>' : ''}`}
-    ${pend.map((w) => `<div class="result">Waiting: ${callText(w.call)} · until ${when(w.expiresAt)} <button class="unit" data-act="cancel-pending" data-id="${w.id}">cancel</button></div>`).join('')}
-    ${pos.map((p) => `<div class="result">Open: ${p.side} ${num(p.qty)} ${esc(p.asset.symbol)} at ${money(p.entry)}${p.unrealized != null ? ` · <span class="${p.unrealized >= 0 ? 'up' : 'down'}">${p.unrealized >= 0 ? '+' : '−'}${money(Math.abs(p.unrealized), 2)}</span>` : ''}${p.stopLossPrice ? ` · stop ${money(p.stopLossPrice)}` : ''}</div>`).join('')}
-    ${st.result ? `<div class="result">${esc(st.result)} · ${ago(st.lastRun)}</div>` : ''}`;
+    ${c.instrument === 'spot' ? '' : `<div class="lev"><span>Leverage</span><input type="range" min="1" max="${Math.max(c.leverage, ctx.maxLeverage || 20)}" step="1" value="${c.leverage}" data-field="leverage" aria-label="Leverage"><b>${c.leverage}×</b></div>`}
+    ${pend.map((w) => `<div class="meta">Waiting: ${callText(w.call)} until ${when(w.expiresAt)} <button class="unit" data-act="cancel-pending" data-id="${w.id}">cancel</button></div>`).join('')}
+    ${pos.map(posLine).join('')}
+    ${st.result && !pos.length ? `<div class="meta" title="${esc(st.result)}">${esc(st.result)} · ${ago(st.lastRun)}</div>` : ''}`;
 }
+// an open position in one line: side, coin, entry, P&L
+const px = (v) => money(v, Math.abs(v) >= 1000 ? 0 : undefined);
+const posLine = (p) => `<div class="pos-line" title="${esc(`${num(p.qty)} ${p.asset.symbol} at ${money(p.entry)}${p.stopLossPrice ? ` · stop ${money(p.stopLossPrice)}` : ''}${p.takeProfitPrice ? ` · target ${money(p.takeProfitPrice)}` : ''}${p.tpSteps?.length ? ` · targets ${p.tpSteps.map((x) => money(x.price)).join(' / ')}` : ''}`)}"><span class="${p.side === 'short' ? 'down' : 'up'}">Open: ${p.side}</span> ${esc(p.asset.symbol)} at ${px(p.entry)}${p.leverage > 1 ? ` · ${p.leverage}×` : ''}${p.unrealized != null ? ` <b class="${p.unrealized >= 0 ? 'up' : 'down'}">${p.unrealized >= 0 ? '+' : '−'}${money(Math.abs(p.unrealized), 2)}</b>` : ''}</div>`;
 
 const DAYN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 export function scheduleText(s = {}) {
@@ -158,7 +171,8 @@ const days = (d) => (!d || d.length === 7 ? 'every day' : d.join(',') === '1,2,3
 export function actionCard(n, board, ctx) {
   const c = n.config, st = n.state || {};
   const acct = ctx.accounts.find((a) => a.id === (c.accountId || board.accountId)) || ctx.accounts[0];
-  const acctBadge = `<span class="badge ${acct?.platform === 'paper' ? '' : 'amber'}">${esc(acct?.name || 'Paper')}</span>`;
+  const acctName = acct?.platform === 'paper' ? 'Paper' : acct?.name || 'Paper';
+  const acctBadge = `<span class="badge ${acct?.platform === 'paper' ? '' : 'amber'}" title="${esc(acct?.name || 'Paper trading')}${acct?.platform === 'paper' ? ': no real money' : ': REAL money'}">${esc(acctName)}</span>`;
   if (c.kind === 'notify') {
     return `${ports('action')}${head('Action', acctBadge)}<div class="act-title">🔔 Notify</div><div class="kv">${esc(c.message || 'Board fired')}</div><div class="result">${esc(shortUrl(c.url))}</div>${st.result ? `<div class="result">${esc(st.result)} · ${ago(st.lastRun)}</div>` : ''}`;
   }
@@ -191,14 +205,13 @@ export function actionCard(n, board, ctx) {
   const tp = c.takeProfitSteps?.length ? c.takeProfitSteps.map((s) => `+${s.pct}% (${s.sizePct}%)`).join(', ') : null;
   return `${ports('action')}${head('Action', acctBadge)}
     <div class="act-title">${side} ${coin} ${esc(c.asset)}</div>
-    <div class="kv">${c.amount.type === 'all' ? '<span><b>Everything held</b> <button class="unit" data-act="amount-unit">change</button></span>' : `<span>${c.side === 'sell' ? 'Sell' : 'Allocate'} <b>${c.amount.type === 'usd' ? '$' : ''}<input class="inline" size="${String(c.amount.value).length + 1}" data-field="amount" value="${c.amount.value}" inputmode="decimal" aria-label="Amount">${c.amount.type === 'pct' ? '%' : ''}</b> <button class="unit" data-act="amount-unit">${c.amount.type === 'usd' ? 'dollars' : c.side === 'sell' ? '% of holding' : '% of balance'}</button></span>`}
-      ${c.side === 'sell' ? '' : `<span>Take ${tp ? `<b>${tp}</b>` : `<b>+<input class="inline w40" size="${String(c.takeProfitPct ?? '–').length + 1}" data-field="takeProfitPct" value="${c.takeProfitPct ?? ''}" placeholder="–" inputmode="decimal" aria-label="Take profit percent">%</b>`}</span>`}</div>
-    ${c.side === 'sell' ? '' : `<div class="kv"><span>Stop <b>−<input class="inline w40" size="${String(c.stopLossPct ?? '–').length + 1}" data-field="stopLossPct" value="${c.stopLossPct ?? ''}" placeholder="–" inputmode="decimal" aria-label="Stop loss percent">%</b></span>${c.trailingStopPct ? `<span>Trailing <b>${c.trailingStopPct}%</b></span>` : ''}${lev && c.stopLossPct ? `<span class="muted">≈ −${money(c.amount.type === 'usd' ? (c.amount.value * c.stopLossPct * c.leverage) / 100 : null, 0)} at the stop</span>` : ''}</div>
-    <div class="links"><button data-act="edit-node">${tp ? 'Change take profit steps' : '+ Take profit in steps'}</button></div>`}
+    <div class="kv">${c.amount.type === 'all' ? '<span><b>Everything held</b> <button class="unit" data-act="amount-unit">change</button></span>' : `<span>${c.side === 'sell' ? 'Sell ' : ''}<b>${c.amount.type === 'usd' ? '$' : ''}<input class="inline" size="${String(c.amount.value).length + 1}" data-field="amount" value="${c.amount.value}" inputmode="decimal" aria-label="Amount">${c.amount.type === 'pct' ? '%' : ''}</b> <button class="unit" data-act="amount-unit">${c.amount.type === 'usd' ? 'dollars' : c.side === 'sell' ? 'of holding' : 'of balance'}</button></span>`}
+      ${c.side === 'sell' ? '' : `<span>Take ${tp ? `<b title="${esc(tp)}">${c.takeProfitSteps.length} steps</b>` : `<b>+<input class="inline w40" size="${String(c.takeProfitPct ?? '–').length + 1}" data-field="takeProfitPct" value="${c.takeProfitPct ?? ''}" placeholder="–" inputmode="decimal" aria-label="Take profit percent">%</b>`}</span>
+      <span title="${lev && c.stopLossPct && c.amount.type === 'usd' ? `≈ −${money((c.amount.value * c.stopLossPct * c.leverage) / 100, 0)} if the stop is hit` : ''}">Stop <b>−<input class="inline w40" size="${String(c.stopLossPct ?? '–').length + 1}" data-field="stopLossPct" value="${c.stopLossPct ?? ''}" placeholder="–" inputmode="decimal" aria-label="Stop loss percent">%</b>${c.trailingStopPct ? ' <b>trailing</b>' : ''}</span>`}</div>
     ${chart(n, ctx)}
     ${lev ? `<div class="lev"><span>Leverage</span><input type="range" min="1" max="${Math.max(c.leverage, ctx.maxLeverage || 20)}" step="1" value="${c.leverage}" data-field="leverage" aria-label="Leverage"><b>${c.leverage}×</b></div>` : ''}
-    ${pos.map((p) => `<div class="result">Open: ${p.side} ${num(p.qty)} ${esc(p.asset.symbol)} at ${money(p.entry)}${p.unrealized != null ? ` · <span class="${p.unrealized >= 0 ? 'up' : 'down'}">${p.unrealized >= 0 ? '+' : '−'}${money(Math.abs(p.unrealized), 2)}</span>` : ''}${p.stopLossPrice ? ` · stop ${money(p.stopLossPrice)}` : ''}</div>`).join('')}
-    ${st.result ? `<div class="result">${esc(st.result)} · ${ago(st.lastRun)}</div>` : ''}`;
+    ${pos.map(posLine).join('')}
+    ${st.result && !pos.length ? `<div class="meta" title="${esc(st.result)}">${esc(st.result)} · ${ago(st.lastRun)}</div>` : ''}`;
 }
 
 // --------------------------------------------------------------- chart

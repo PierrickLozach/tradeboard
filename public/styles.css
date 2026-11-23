@@ -150,7 +150,7 @@ button { cursor: pointer; }
 .example:hover { background: var(--soft2); }
 
 .node { position: absolute; background: var(--surface); border: 1.5px solid var(--line2); border-radius: var(--radius); box-shadow: var(--shadow); padding: 12px 12px 12px; cursor: default; user-select: none; }
-.node.signal { width: 272px; }
+.node.signal { width: 296px; }
 .node.trigger { width: 342px; }
 .node.action { width: 312px; }
 .node.selected { border-color: var(--faint2); }
@@ -518,3 +518,36 @@ select.inline-select:not([multiple]) { padding: 1px 20px 1px 7px; border-radius:
 .every-row { row-gap: 2px; }
 .pk-row-form select:not([multiple]), .pk-row-form input:not([type=checkbox]):not([type=radio]):not([type=range]) { height: 34px; }
 .pk-row-form select:not([multiple]) { padding-top: 0; padding-bottom: 0; }
+
+/* ---------- calmer cards: what it does, its state, one status line */
+.node .head .tools { display: inline-flex; gap: 0; opacity: 0; transition: opacity .12s; }
+.node:hover .head .tools, .node.selected .head .tools, .node:focus-within .head .tools { opacity: 1; }
+@media (hover: none) { .node .head .tools { opacity: 1; } }
+.node .head { margin-bottom: 4px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line3); display: inline-block; margin-left: 2px; flex: none; }
+.dot.green { background: var(--green); box-shadow: 0 0 0 3px var(--green-bg2); }
+.dot.red { background: var(--red); box-shadow: 0 0 0 3px var(--red-bg); }
+.node .title { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.node .title .ico { width: 20px; height: 20px; border-radius: 6px; background: var(--fg); color: var(--surface); display: grid; place-items: center; font-size: 10.5px; font-weight: 700; flex: none; }
+.node .title .lg { width: 20px; height: 20px; flex: none; }
+.node .detail { font-size: 12.5px; color: var(--muted); line-height: 1.4; margin: -4px 0 8px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.node .state { margin-top: 0; padding: 8px 12px; font-size: 17px; display: flex; align-items: baseline; gap: 8px; }
+.node .state small { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .state small a { color: var(--blue); }
+.node .quote { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.node .calls { margin-top: 0; }
+.node .call .q { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.node .call .when { font-size: 11.5px; color: var(--faint); margin-top: 3px; }
+.node .meta { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.35; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
+.node .meta .unit { font-size: 12px; }
+.node .sub { margin-bottom: 6px; }
+.node .cond { padding: 8px 10px; font-size: 13px; }
+.node .links { margin-top: 6px; font-size: 12px; opacity: .75; }
+.node:hover .links { opacity: 1; }
+.node .kv { gap: 4px 14px; }
+.node .pos-line { font-size: 12.5px; margin-top: 8px; color: var(--fg3); }
+.node .pos-line .up { color: var(--green); } .node .pos-line .down { color: var(--red); }
+.node .pos-line b { font-weight: 600; }
+.node .act-title { cursor: default; }
+.node .meta { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node .meta select.inline-select:not([multiple]) { height: 20px; line-height: 18px; font-size: 12px; padding: 0 18px 0 6px; margin: 0 1px; border-color: var(--line); background-position: calc(100% - 9px) 55%, calc(100% - 5px) 55%; }

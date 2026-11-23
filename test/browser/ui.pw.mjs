@@ -127,15 +127,15 @@ try {
   assert.equal(await page.locator('.node').count(), 3);
   assert.equal(await page.locator('.rule').count(), 1);
   assert.equal(await page.inputValue('#board-name'), 'DrProfitCrypto calls 5×');
-  await page.waitForSelector('.node.signal:has-text("is read for trade calls")');
+  await page.waitForSelector('.node.signal .state:has-text("No call yet")');
   await page.waitForSelector('.node.trigger:has-text("Fires on every new trade call")');
   await page.waitForSelector('.node.action:has-text("the coin he calls")');
-  await page.waitForSelector('.node.action:has-text("closes when he closes")');
+  assert.match(await page.getAttribute('.node.action .act-title', 'title'), /closes when he closes/, 'the follow rules are in the tooltip, not on the card');
   assert.equal(await page.inputValue('.node.action [data-field=amount]'), '1000');
   assert.equal(await page.inputValue('.node.action input[type=range]'), '5');
   await page.waitForSelector('.msg.assistant:has-text("needs an X source")');
   // how often it checks: 5 min by default, changed on the card, kept
-  assert.equal(await page.$eval('.node.signal [data-field=everySeconds] option:checked', (o) => o.textContent), 'Default (5 min)');
+  assert.equal(await page.$eval('.node.signal [data-field=everySeconds] option:checked', (o) => o.textContent), '5 min');
   await page.selectOption('.node.signal [data-field=everySeconds]', '60');
   await page.waitForFunction(() => document.querySelector('.node.signal [data-field=everySeconds]')?.value === '60');
   {
@@ -157,7 +157,7 @@ try {
   await page.check('[name=mode][value=calls]');
   await page.fill('[name=assets]', 'BTC, ETH');
   await page.click('[data-m=save]');
-  await page.waitForSelector('.node.signal:has-text("about BTC, ETH")');
+  await page.waitForSelector('.node.signal .head .badge:has-text("BTC, ETH only")');
   await page.click('.node.action [data-act=edit-node]');
   assert.equal(await page.inputValue('[name=kind]'), 'follow');
   assert.equal(await page.inputValue('[name=famount]'), '1000');
@@ -165,7 +165,7 @@ try {
   assert.ok(await page.isChecked('[name=useCallLevels]'));
   await page.selectOption('[name=onOpposite]', 'close');
   await page.click('[data-m=save]');
-  await page.waitForSelector('.node.action:has-text("closes on an opposite call")');
+  await page.waitForFunction(() => /closes on an opposite call/.test(document.querySelector('.node.action .act-title')?.title || ''));
   ok('editors: trade-calls mode with coin filter; follow action with amount, leverage, his levels, opposite calls');
 
   // ---- settings: X source and BloFin help
@@ -297,7 +297,7 @@ try {
   await page.click('#run-btn');
   await page.waitForSelector('#run-btn.on');
   await tb.engine.tick();
-  await page.waitForSelector('.node.action .result:has-text("Open: long")');
+  await page.waitForSelector('.node.action .pos-line:has-text("Open: long")');
   await page.click('[data-tab=plays]');
   await page.waitForSelector('.pos:has-text("Long BTC")');
   await page.waitForSelector('.play.order');
@@ -326,7 +326,7 @@ try {
   // ---- boards list
   assert.equal(await page.locator('.recent').count(), 2);
   await page.click('.recent >> nth=1');
-  await page.waitForSelector('.node.signal:has-text("is read for trade calls")');
+  await page.waitForSelector('.node.signal:has-text("Trade calls from @DrProfitCrypto")');
   ok('recent boards switch');
 
   // ---- live follow: a post arrives (through a webhook signal in calls mode), the AI reads it, the paper trade follows
@@ -343,7 +343,7 @@ try {
   await fetch(`${base}/hooks/${token}`, { method: 'POST', body: 'Going long BTC here, SL 59k, TP 64k / 66k' });
   await tb.engine.tick();
   await page.waitForSelector('.node.signal .call.long:has-text("Long BTC · stop 59,000 · TP 64,000 / 66,000")');
-  await page.waitForSelector('.node.action .result:has-text("Open: long")');
+  await page.waitForSelector('.node.action .pos-line:has-text("Open: long")');
   const fp = tb.store.data.positions.find((p) => p.boardId === fb.id);
   assert.equal(fp.leverage, 3); assert.equal(fp.stopLossPrice, 59000); assert.deepEqual(fp.tpSteps.map((x) => x.price), [64000, 66000]);
   await page.click('[data-tab=plays]');
@@ -451,7 +451,7 @@ try {
   assert.ok(await page.isVisible('.pk-hint:has-text("starting the next time this comes round after you press Start")'));
   await page.click('.pk-add');
   await page.waitForSelector('.node.trigger:has-text("Acts every Monday at 09:00")');
-  await page.waitForSelector('.node.trigger .result:has-text("Next:")');
+  await page.waitForSelector('.node.trigger .meta:has-text("Next ")');
   // options and close all (link to the only trigger)
   await page.click('[data-act=add][data-type=action]');
   await page.click('.pk-tabs button:has-text("Options")');
