@@ -9,7 +9,9 @@
 import ccxt from 'ccxt';
 import https from 'node:https';
 
-const POPULAR = ['binance', 'binanceusdm', 'bybit', 'okx', 'coinbase', 'coinbaseinternational', 'kraken', 'krakenfutures', 'kucoin', 'kucoinfutures', 'bitget', 'blofin', 'hyperliquid', 'gate', 'mexc', 'bingx', 'htx', 'bitmex', 'deribit', 'bitfinex', 'bitstamp', 'gemini', 'cryptocom', 'phemex', 'woo', 'bitmart', 'apex', 'paradex'];
+// exchanges where ccxt puts orders and leverage in cross margin unless marginMode comes with each call
+const MARGIN_IN_PARAMS = ['blofin', 'okx', 'bitget', 'bingx', 'htx', 'kucoinfutures', 'gate', 'phemex', 'coinex'];
+const POPULAR = ['binance', 'binanceusdm', 'bybit', 'okx', 'blofin', 'coinbase', 'coinbaseinternational', 'kraken', 'krakenfutures', 'kucoin', 'kucoinfutures', 'bitget', 'hyperliquid', 'gate', 'mexc', 'bingx', 'htx', 'bitmex', 'deribit', 'bitfinex', 'bitstamp', 'gemini', 'cryptocom', 'phemex', 'woo', 'bitmart', 'apex', 'paradex'];
 const CRED_LABELS = { apiKey: 'API key', secret: 'API secret', password: 'Passphrase', uid: 'User ID', walletAddress: 'Wallet address', privateKey: 'Private key (API wallet)', login: 'Login', twofa: '2FA secret', token: 'Token', accountId: 'Account ID' };
 
 export function ccxtExchanges() {
@@ -114,6 +116,16 @@ export class CcxtBroker {
       try { this.ex.setSandboxMode(true); } catch (e) { throw new BrokerError(`${c.exchange} has no testnet in ccxt: ${e.message}`); }
     }
     this.liveFlag = !c.sandbox;
+    // ccxt tags BloFin orders with its own broker id; keys not linked to a broker refuse it (152011/152013)
+    const create = this.ex.createOrder.bind(this.ex);
+    this.ex.createOrder = async (symbol, type, side, amount, price, params = {}) => {
+      if (this.noBrokerId) params = { ...params, brokerId: '' };
+      try { return await create(symbol, type, side, amount, price, params); }
+      catch (e) {
+        if (!this.noBrokerId && /15201[13]|brokerId/i.test(e.message)) { this.noBrokerId = true; return create(symbol, type, side, amount, price, { ...params, brokerId: '' }); }
+        throw e;
+      }
+    };
   }
   get live() { return this.liveFlag; }
   async #m(asset, deriv) {
@@ -127,14 +139,27 @@ export class CcxtBroker {
     if (!sym) throw new BrokerError(`${b} ${deriv ? 'futures' : 'spot'} market not found on ${this.cfg.exchange}`);
     return this.ex.markets[sym];
   }
+  async #hasNoSpot() {
+    if (!this.ex.markets) await this.ex.loadMarkets();
+    return !Object.values(this.ex.markets).some((x) => x.spot);
+  }
   async balance() {
-    const b = await this.ex.fetchBalance(this.cfg.defaultType === 'swap' ? { type: 'swap' } : {});
+    const b = await this.ex.fetchBalance(this.cfg.defaultType === 'swap' && this.ex.has.swap !== false ? { type: 'swap' } : {});
     const cur = ['USDT', 'USDC', 'USD', 'EUR'].find((c) => b.total?.[c] != null) || 'USDT';
     return { currency: cur, total: b.total?.[cur] ?? 0, free: b.free?.[cur] ?? 0 };
   }
   async open({ asset, side, usd, leverage = 1, spot, stopLossPrice, takeProfitPrice }) {
-    const deriv = !spot && (leverage > 1 || side === 'short');
-    const m = await this.#m(asset, deriv);
+    let deriv = !spot && (leverage > 1 || side === 'short');
+    let m;
+    const pre = [];
+    try { m = await this.#m(asset, deriv); }
+    catch (e) {
+      // derivatives-only exchanges (BloFin, Hyperliquid perps…): a "buy" becomes a 1x perpetual long
+      if (deriv || !(await this.#hasNoSpot())) throw e;
+      deriv = true; leverage = 1; m = await this.#m(asset, true);
+      pre.push(`${this.ex.name} has no spot market: opened a 1× perpetual instead`);
+    }
+    if (!deriv && m.contract) deriv = true;
     const t = await this.ex.fetchTicker(m.symbol);
     const price = t.last ?? t.close ?? t.ask;
     const notional = usd * (deriv ? leverage : 1);
@@ -143,9 +168,12 @@ export class CcxtBroker {
     if (!(amount > 0)) throw new BrokerError(`$${usd} is below the smallest ${m.symbol} order`);
     const params = {};
     const notes = [];
+    const mm = this.cfg.marginMode || 'isolated';
+    const perOrderMargin = MARGIN_IN_PARAMS.includes(this.cfg.exchange);
     if (deriv && m.contract) {
-      if (this.ex.has.setMarginMode && this.cfg.marginMode) await this.ex.setMarginMode(this.cfg.marginMode, m.symbol).catch((e) => notes.push('margin mode: ' + short(e)));
-      if (this.ex.has.setLeverage) await this.ex.setLeverage(leverage, m.symbol).catch((e) => notes.push('leverage: ' + short(e)));
+      if (perOrderMargin) params.marginMode = mm;
+      else if (this.ex.has.setMarginMode && this.cfg.marginMode) await this.ex.setMarginMode(mm, m.symbol).catch((e) => notes.push('margin mode: ' + short(e)));
+      if (this.ex.has.setLeverage) await this.ex.setLeverage(leverage, m.symbol, perOrderMargin ? { marginMode: mm } : {}).catch((e) => notes.push('leverage: ' + short(e)));
     } else if (deriv && this.cfg.defaultType === 'margin') { params.marginMode = this.cfg.marginMode || 'isolated'; if (side === 'short') params.leverage = leverage; }
     const orderSide = side === 'short' ? 'sell' : 'buy';
     let nativeStops = false;
@@ -161,12 +189,12 @@ export class CcxtBroker {
     // separate reduce-only stop orders when they could not be attached
     if (m.contract && !nativeStops && stopLossPrice) {
       try {
-        await this.ex.createOrder(m.symbol, 'market', orderSide === 'buy' ? 'sell' : 'buy', amount, undefined, { stopLossPrice: Number(this.ex.priceToPrecision(m.symbol, stopLossPrice)), reduceOnly: true });
+        await this.ex.createOrder(m.symbol, 'market', orderSide === 'buy' ? 'sell' : 'buy', amount, undefined, { stopLossPrice: Number(this.ex.priceToPrecision(m.symbol, stopLossPrice)), reduceOnly: true, ...(params.marginMode ? { marginMode: params.marginMode } : {}) });
         nativeStops = 'sl';
       } catch (e) { notes.push('stop order refused, the board will watch the stop itself: ' + short(e)); }
     }
     const fill = order.average || order.price || price;
-    return { orderId: order.id, symbol: m.symbol, side, qty: (order.filled || amount) * (m.contractSize || 1), contracts: order.filled || amount, price: fill, notional: round(notional, 2), nativeStops, notes };
+    return { orderId: order.id, symbol: m.symbol, side, qty: (order.filled || amount) * (m.contractSize || 1), contracts: order.filled || amount, price: fill, notional: round(notional, 2), nativeStops, notes: [...pre, ...notes] };
   }
   async close({ asset, side, qty }) {
     const deriv = side === 'short' || this.cfg.defaultType !== 'margin';
@@ -176,7 +204,7 @@ export class CcxtBroker {
       const pos = (await this.ex.fetchPositions([m.symbol]).catch(() => [])).find((p) => Math.abs(p.contracts || 0) > 0 && (!side || p.side === side));
       if (!pos) throw new BrokerError(`No open ${side || ''} position on ${m.symbol}`);
       const contracts = qty ? Math.min(Math.abs(pos.contracts), qty / (m.contractSize || 1)) : Math.abs(pos.contracts);
-      const o = await this.ex.createOrder(m.symbol, 'market', pos.side === 'short' ? 'buy' : 'sell', Number(this.ex.amountToPrecision(m.symbol, contracts)), undefined, { reduceOnly: true });
+      const o = await this.ex.createOrder(m.symbol, 'market', pos.side === 'short' ? 'buy' : 'sell', Number(this.ex.amountToPrecision(m.symbol, contracts)), undefined, { reduceOnly: true, ...(MARGIN_IN_PARAMS.includes(this.cfg.exchange) ? { marginMode: pos.marginMode || this.cfg.marginMode || 'isolated' } : {}) });
       return { orderId: o.id, symbol: m.symbol, side: pos.side, qty: contracts * (m.contractSize || 1), price: o.average || o.price || pos.markPrice, pnl: pos.unrealizedPnl != null ? pos.unrealizedPnl * (contracts / Math.abs(pos.contracts)) : null };
     }
     void deriv;

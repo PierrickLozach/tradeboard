@@ -3,6 +3,7 @@
 // paper liquidation).
 import crypto from 'node:crypto';
 import { evaluateSignal, SIGNAL_KINDS, JUDGE_SYSTEM, judgePrompt } from './signals/index.js';
+import { CALLS_SYSTEM, callsPrompt, cleanCalls, sanitizeLevels, describeCall } from './signals/calls.js';
 import { makeBroker, BrokerError } from './brokers/index.js';
 import { resolveAsset } from './market/index.js';
 import { complete, parseJson } from './ai/index.js';
@@ -70,9 +71,28 @@ export class Engine {
     if (this.verdicts.size > 2000) this.verdicts.delete(this.verdicts.keys().next().value);
     return v;
   }
-  signalCtx() {
+  // An AI reads one post and returns the trade calls in it (cached per post)
+  async extract(item, cfg = {}) {
+    const key = crypto.createHash('sha1').update('calls\u0000' + JSON.stringify([cfg.assets || [], cfg.sides || [], cfg.minConfidence]) + item.id + item.text).digest('hex');
+    if (this.verdicts.has(key)) return this.verdicts.get(key);
+    const p = this.provider(this.settings.judgeProviderId);
+    if (!p) throw new Error('Reading trade calls needs an AI provider (Settings → AI providers)');
+    let j;
+    for (let attempt = 0; ; attempt++) {
+      const r = await complete(p, { system: CALLS_SYSTEM, messages: [{ role: 'user', content: callsPrompt(item, cfg) }], json: true, maxTokens: 700 }, this.fetch);
+      try { j = parseJson(r.text); break; } catch (e) { if (attempt) throw new Error('The AI did not return trade calls in the expected format'); }
+    }
+    const v = { calls: cleanCalls(j, cfg), reason: String(j.reason || '').slice(0, 300) };
+    this.verdicts.set(key, v);
+    if (this.verdicts.size > 2000) this.verdicts.delete(this.verdicts.keys().next().value);
+    return v;
+  }
+  xSource() {
     const sec = this.box.open(this.settings.secrets?.x) || {};
-    return { market: this.market, fetch: this.fetch, judge: (s, i) => this.judge(s, i), xBearerToken: sec.bearerToken, xRssTemplate: this.settings.xRssTemplate, now: this.now() };
+    return { source: this.settings.xSource || null, bearerToken: sec.bearerToken, twitterapiKey: sec.twitterapiKey, rssTemplate: this.settings.xRssTemplate };
+  }
+  signalCtx() {
+    return { market: this.market, fetch: this.fetch, judge: (s, i) => this.judge(s, i), extract: (i, c) => this.extract(i, c), x: this.xSource(), now: this.now() };
   }
 
   // ----------------------------------------------------------- one board
@@ -91,10 +111,14 @@ export class Engine {
         catch (e) { r = { value: false, event: false, error: e.message, detail: e.message }; s.state.error = e.message; }
         if (!r.skipped) { s.state.detail = r.detail; s.state.value = r.value; s.state.lastCheck = now; }
         const ev = SIGNAL_KINDS[s.config.kind]?.event;
-        const held = ev && s.state.lastMatch && now - s.state.lastMatch.matchedAt < HOLD_MS;
-        results.set(s.id, { ...r, value: r.value || !!held, isEvent: ev });
-        report.signals.push({ id: s.id, title: s.title, value: r.value, detail: r.detail, error: r.error, evidence: r.evidence, checked: test && r.checked ? r.checked.map((c) => ({ text: c.item.text.slice(0, 200), url: c.item.url, at: c.item.at, match: c.match, reason: c.reason })) : undefined, latest: s.state.latest });
-        if (!test && r.event && r.value) this.log(board, 'signal', s.title, r.detail, { nodeId: s.id, evidence: r.evidence });
+        const isCalls = s.config.mode === 'calls';
+        const held = ev && !isCalls && s.state.lastMatch && now - s.state.lastMatch.matchedAt < HOLD_MS;
+        results.set(s.id, { ...r, value: r.value || !!held, isEvent: ev, isCalls });
+        report.signals.push({ id: s.id, title: s.title, mode: s.config.mode, value: r.value, detail: r.detail, error: r.error, evidence: r.evidence, calls: test ? r.calls : undefined, checked: test && r.checked ? r.checked.map((c) => ({ text: c.item.text.slice(0, 300), url: c.item.url, at: c.item.at, match: c.match, reason: c.reason, calls: c.calls })) : undefined, latest: s.state.latest });
+        if (!test && r.event && r.value) {
+          if (isCalls) for (const call of r.calls || []) this.log(board, 'call', s.title, describeCall(call), { nodeId: s.id, call, evidence: { text: call.post.text, url: call.post.url, at: call.post.at } });
+          else this.log(board, 'signal', s.title, r.detail, { nodeId: s.id, evidence: r.evidence });
+        }
         if (!test && r.error && s.state.lastLoggedError !== r.error) { s.state.lastLoggedError = r.error; this.log(board, 'error', s.title, r.error, { nodeId: s.id }); }
       }
       for (const t of nodes.filter((n) => n.type === 'trigger')) {
@@ -103,12 +127,17 @@ export class Engine {
         report.triggers.push({ id: t.id, title: t.title, fire, status: t.state.status });
         if (!fire) continue;
         const evidence = inputs.find((r) => r.evidence)?.evidence;
-        if (test) { report.actions.push(...board.edges.filter((e) => e.from === t.id).map((e) => ({ id: e.to, wouldRun: true }))); continue; }
+        const calls = inputs.flatMap((r) => r.calls || []);
+        if (test) { report.actions.push(...board.edges.filter((e) => e.from === t.id).map((e) => ({ id: e.to, wouldRun: true, calls: calls.length ? calls.map(describeCall) : undefined }))); continue; }
         const names = board.edges.filter((e) => e.to === t.id).map((e) => board.nodes.find((n) => n.id === e.from)?.title).filter(Boolean);
         this.log(board, 'trigger', names.length ? `When ${names.join(names.length > 1 && t.config.logic === 'any' ? ' or ' : ' and ')}` : t.title, `Fired (${t.state.fires} time${t.state.fires > 1 ? 's' : ''})`, { nodeId: t.id });
         for (const e of board.edges.filter((x) => x.from === t.id)) {
           const a = board.nodes.find((n) => n.id === e.to);
-          if (a) report.actions.push(await this.runAction(board, a, { trigger: t, evidence }));
+          if (!a) continue;
+          if (a.config.kind === 'follow') {
+            if (!calls.length) { a.state.result = 'Fired without a trade call: nothing to follow'; this.log(board, 'blocked', a.title, 'This action follows trade calls; connect it to a “trade calls” signal'); continue; }
+            for (const call of calls) report.actions.push(await this.runAction(board, a, { trigger: t, evidence: { text: call.post?.text, url: call.post?.url, at: call.post?.at }, call }));
+          } else report.actions.push(await this.runAction(board, a, { trigger: t, evidence }));
         }
       }
       if (!test) { board.lastRun = now; this.emit({ type: 'board', board }); }
@@ -131,6 +160,7 @@ export class Engine {
       if (due) { st.lastSlot = now; fire = cond; }
     } else if (!inputs.length) fire = !!c.from; // "Add a time" with no signal: fires once the time is reached
     else if (c.mode === 'once') fire = cond;
+    else if (inputs.some((r) => r.calls?.length)) fire = cond; // each new trade call is its own instruction: no cooldown
     else fire = cond && (anyEvent || !st.lastCond) && (!st.lastFired || now - st.lastFired >= (c.cooldownMinutes ?? 60) * 60000);
     st.lastCond = cond;
     if (fire) {
@@ -141,7 +171,7 @@ export class Engine {
   }
 
   // ----------------------------------------------------------- actions
-  async runAction(board, a, { trigger, evidence } = {}) {
+  async runAction(board, a, { trigger, evidence, call } = {}) {
     const c = a.config;
     const st = (a.state ||= {});
     st.lastRun = this.now();
@@ -154,6 +184,7 @@ export class Engine {
         st.result = 'Sent'; this.log(board, 'notify', a.title, 'Notification sent', { nodeId: a.id });
         return { id: a.id, ok: true };
       }
+      if (c.kind === 'follow') return await this.followCall(board, a, call, evidence);
       const accountId = c.accountId || board.accountId || 'paper';
       const acct = this.account(accountId);
       const broker = this.broker(accountId);
@@ -166,16 +197,9 @@ export class Engine {
         for (const p of open) await this.closePosition(p, 'Close action', c.fraction / 100);
         return { id: a.id, ok: true };
       }
-      let usd = c.amount.value;
-      if (c.amount.type === 'pct') usd = ((await broker.balance()).free * c.amount.value) / 100;
-      usd = Math.floor(usd * 100) / 100;
-      if (live) {
-        if (this.settings.maxOrderUsd && usd > this.settings.maxOrderUsd) throw new Blocked(`$${usd} is above the $${this.settings.maxOrderUsd} limit per order (Settings → Safety)`);
-        if (this.settings.maxLeverage && c.leverage > this.settings.maxLeverage) throw new Blocked(`${c.leverage}× is above the ${this.settings.maxLeverage}× leverage limit (Settings → Safety)`);
-        const lim = Number(this.settings.dailyLossLimitUsd);
-        if (lim > 0 && this.lossToday() >= lim) throw new Blocked(`Daily loss limit of $${lim} reached: no new live trades today`);
-      }
+      const usd = await this.amountUsd(broker, c.amount);
       if (c.side === 'sell') {
+        this.guardLive(live, usd, 1);
         const { price } = await this.market.price(asset);
         const f = await broker.close({ asset, side: 'long', qty: usd / price });
         st.result = `Sold ${fmtQty(f.qty)} ${asset.symbol}`;
@@ -184,30 +208,168 @@ export class Engine {
       }
       const side = c.side === 'short' ? 'short' : 'long';
       const spot = c.side === 'buy';
-      const { price } = await this.market.price(asset);
-      const dir = side === 'long' ? 1 : -1;
-      const steps = c.takeProfitSteps || [];
-      const sl = c.stopLossPct ? price * (1 - (dir * c.stopLossPct) / 100) : null;
-      const tp = c.takeProfitPct && !steps.length ? price * (1 + (dir * c.takeProfitPct) / 100) : null;
-      const f = await broker.open({ asset, side, spot, usd, leverage: spot ? 1 : c.leverage, stopLossPrice: sl, takeProfitPrice: tp });
-      const entry = f.price || price;
-      const pos = {
-        id: uid('p_'), boardId: board.id, actionId: a.id, accountId, platform: acct.platform, live, asset, side, qty: f.qty, initialQty: f.qty, entry, leverage: spot ? 1 : c.leverage, margin: usd,
-        stopLossPrice: c.stopLossPct ? entry * (1 - (dir * c.stopLossPct) / 100) : null,
-        takeProfitPrice: tp ? entry * (1 + (dir * c.takeProfitPct) / 100) : null,
-        tpSteps: steps.map((s) => ({ price: entry * (1 + (dir * s.pct) / 100), pct: s.pct, sizePct: s.sizePct, done: false })),
-        trailingStopPct: c.trailingStopPct || null, best: entry, native: f.nativeStops || false, orderId: f.orderId, status: 'open', openedAt: this.now()
-      };
-      this.db.positions.push(pos);
-      st.result = `${side === 'long' ? (spot ? 'Bought' : 'Long') : 'Short'} ${fmtQty(f.qty)} ${asset.symbol} at ${fmtPx(entry)}`;
-      const notes = (f.notes || []).length ? ` (${f.notes.join('; ')})` : '';
-      this.log(board, 'order', a.title, `${live ? '' : '[paper] '}${st.result} · $${usd}${spot ? '' : ` at ${c.leverage}×`}${pos.stopLossPrice ? ` · stop ${fmtPx(pos.stopLossPrice)}` : ''}${notes}`, { nodeId: a.id, fill: f, live, positionId: pos.id });
-      return { id: a.id, ok: true, fill: f, position: pos.id };
+      const pos = await this.openPosition(board, a, { accountId, asset, side, spot, usd, leverage: spot ? 1 : c.leverage, stopLossPct: c.stopLossPct, takeProfitPct: c.takeProfitSteps?.length ? null : c.takeProfitPct, tpPctSteps: c.takeProfitSteps, trailingStopPct: c.trailingStopPct });
+      return { id: a.id, ok: true, position: pos.id };
     } catch (e) {
       st.result = e.message;
-      this.log(board, e instanceof Blocked ? 'blocked' : 'error', a.title, e.message, { nodeId: a.id });
-      return { id: a.id, ok: false, error: e.message };
+      this.log(board, e instanceof Blocked ? 'blocked' : e instanceof Skipped ? 'skipped' : 'error', a.title, e.message, { nodeId: a.id, call: call ? describeCall(call) : undefined, evidence: call ? evidence : undefined });
+      return { id: a.id, ok: false, error: e.message, skipped: e instanceof Skipped };
     } finally { this.emit({ type: 'board', board }); }
+  }
+
+  async amountUsd(broker, amount) {
+    let usd = amount.value;
+    if (amount.type === 'pct') usd = ((await broker.balance()).free * amount.value) / 100;
+    return Math.floor(usd * 100) / 100;
+  }
+  guardLive(live, usd, leverage) {
+    if (!live) return;
+    if (!this.settings.liveTrading) throw new Blocked('Live trading is off (Settings → Safety). Nothing was sent.');
+    if (this.settings.maxOrderUsd && usd > this.settings.maxOrderUsd) throw new Blocked(`$${usd} is above the $${this.settings.maxOrderUsd} limit per order (Settings → Safety)`);
+    if (this.settings.maxLeverage && leverage > this.settings.maxLeverage) throw new Blocked(`${leverage}× is above the ${this.settings.maxLeverage}× leverage limit (Settings → Safety)`);
+    const lim = Number(this.settings.dailyLossLimitUsd);
+    if (lim > 0 && this.lossToday() >= lim) throw new Blocked(`Daily loss limit of $${lim} reached: no new live trades today`);
+  }
+
+  // Opens a position and records it for the watch loop.
+  // Stops/targets as absolute prices (stopLossPrice, tpPrices) or as % from entry (stopLossPct, takeProfitPct, tpPctSteps).
+  async openPosition(board, a, o) {
+    const acct = this.account(o.accountId);
+    const broker = this.broker(o.accountId);
+    const live = broker.live;
+    this.guardLive(live, o.usd, o.leverage);
+    if (!(o.usd > 0)) throw new Error('Amount must be above 0');
+    const { price } = await this.market.price(o.asset);
+    const dir = o.side === 'long' ? 1 : -1;
+    const tpAbs = (o.tpPrices || []).filter((x) => x > 0);
+    const slPx = o.stopLossPrice ?? (o.stopLossPct ? price * (1 - (dir * o.stopLossPct) / 100) : null);
+    if (slPx != null && dir * (price - slPx) <= 0) throw new Skipped(`Price ${fmtPx(price)} is already past the stop ${fmtPx(slPx)}: not opening`);
+    const singleTp = tpAbs.length === 1 ? tpAbs[0] : !tpAbs.length && o.takeProfitPct && !(o.tpPctSteps || []).length ? price * (1 + (dir * o.takeProfitPct) / 100) : null;
+    const f = await broker.open({ asset: o.asset, side: o.side, spot: o.spot, usd: o.usd, leverage: o.spot ? 1 : o.leverage, stopLossPrice: slPx, takeProfitPrice: singleTp });
+    const entry = f.price || price;
+    // stop and targets given in % follow the real fill price; absolute ones stay where the post put them
+    const stop = o.stopLossPrice ?? (o.stopLossPct ? entry * (1 - (dir * o.stopLossPct) / 100) : null);
+    let tpSteps = [];
+    if (tpAbs.length > 1) tpSteps = tpAbs.map((px, i) => ({ price: px, pct: +((dir * (px - entry) / entry) * 100).toFixed(2), sizePct: i === tpAbs.length - 1 ? 100 : Math.floor(100 / tpAbs.length), done: false }));
+    else if ((o.tpPctSteps || []).length) tpSteps = o.tpPctSteps.map((s) => ({ price: entry * (1 + (dir * s.pct) / 100), pct: s.pct, sizePct: s.sizePct, done: false }));
+    const pos = {
+      id: uid('p_'), boardId: board.id, actionId: a.id, accountId: o.accountId, platform: acct.platform, live, asset: o.asset, side: o.side, qty: f.qty, initialQty: f.qty, entry, leverage: o.spot ? 1 : o.leverage, margin: o.usd,
+      stopLossPrice: stop, takeProfitPrice: tpAbs.length === 1 ? tpAbs[0] : singleTp && o.takeProfitPct ? entry * (1 + (dir * o.takeProfitPct) / 100) : null,
+      tpSteps, trailingStopPct: o.trailingStopPct || null, best: entry, native: f.nativeStops || false, orderId: f.orderId, status: 'open', openedAt: this.now(),
+      source: o.source
+    };
+    this.db.positions.push(pos);
+    a.state.result = `${o.side === 'long' ? (o.spot ? 'Bought' : 'Long') : 'Short'} ${fmtQty(f.qty)} ${o.asset.symbol} at ${fmtPx(entry)}`;
+    const notes = [...(f.notes || []), ...(o.notes || [])];
+    const levels = `${pos.stopLossPrice ? ` · stop ${fmtPx(pos.stopLossPrice)}` : ''}${pos.takeProfitPrice ? ` · target ${fmtPx(pos.takeProfitPrice)}` : ''}${tpSteps.length ? ` · targets ${tpSteps.map((x) => fmtPx(x.price)).join(' / ')}` : ''}`;
+    this.log(board, 'order', a.title, `${live ? '' : '[paper] '}${a.state.result} · $${o.usd}${o.spot ? '' : ` at ${o.leverage}×`}${levels}${notes.length ? ` (${notes.join('; ')})` : ''}`, { nodeId: a.id, fill: f, live, positionId: pos.id, evidence: o.source?.post });
+    return pos;
+  }
+
+  // ----------------------------------------------------------- following trade calls
+  async followCall(board, a, call, evidence) {
+    const c = a.config;
+    if (!call) throw new Skipped('No trade call to follow');
+    const accountId = c.accountId || board.accountId || 'paper';
+    const asset = resolveAsset(call.asset, call.market);
+    const label = describeCall(call);
+    const mine = () => this.db.positions.filter((p) => p.status === 'open' && p.boardId === board.id && p.actionId === a.id && p.asset.symbol === asset.symbol);
+    const source = { call: label, post: evidence || call.post };
+
+    if (call.action === 'close') {
+      if (!c.followCloses) throw new Skipped(`He closed ${asset.symbol}; this action does not follow closes`);
+      this.cancelPending(board, a, asset.symbol, 'he closed the trade');
+      const open = mine();
+      if (!open.length) throw new Skipped(`He closed ${asset.symbol}, but nothing is open here`);
+      for (const p of open) await this.closePosition(p, `He closed (${label})`, Math.min(100, call.closePct || 100) / 100);
+      a.state.result = `Closed ${asset.symbol} after his post`;
+      return { id: a.id, ok: true };
+    }
+    if (call.action === 'update') {
+      if (!c.followUpdates) throw new Skipped('This action does not follow stop/target updates');
+      const open = mine();
+      if (!open.length) throw new Skipped(`He updated ${asset.symbol}, but nothing is open here`);
+      for (const p of open) {
+        const { price } = await this.market.price(asset);
+        const lv = sanitizeLevels({ ...call, entry: null }, p.side, price);
+        const changes = [];
+        if (lv.stopLoss) { p.stopLossPrice = lv.stopLoss; changes.push(`stop → ${fmtPx(lv.stopLoss)}`); }
+        else if (call.breakeven && (p.side === 'long' ? price > p.entry : price < p.entry)) { p.stopLossPrice = p.entry; changes.push(`stop → entry ${fmtPx(p.entry)}`); }
+        else if (call.breakeven) lv.notes.push(`stop to entry not applied: the price ${fmtPx(price)} is not ${p.side === 'long' ? 'above' : 'below'} the entry ${fmtPx(p.entry)} here, so it would close at once. Stop kept at ${p.stopLossPrice ? fmtPx(p.stopLossPrice) : 'none'}`);
+        if (lv.takeProfits.length) { p.tpSteps = lv.takeProfits.map((px, i, all) => ({ price: px, pct: +(((p.side === 'long' ? 1 : -1) * (px - p.entry) / p.entry) * 100).toFixed(2), sizePct: i === all.length - 1 ? 100 : Math.floor(100 / all.length), done: false })); p.takeProfitPrice = null; changes.push(`targets → ${lv.takeProfits.map(fmtPx).join(' / ')}`); }
+        if (!changes.length) throw new Skipped(`${asset.symbol}: ${lv.notes.join('; ') || 'update ignored, no usable level'}`);
+        if (p.native) { p.native = false; changes.push('watched by Tradeboard now (the exchange’s first stop order stays until it is hit or cancelled)'); }
+        this.log(board, 'update', a.title, `${asset.symbol} ${p.side}: ${changes.join(', ')}`, { nodeId: a.id, positionId: p.id, evidence });
+      }
+      this.store.save();
+      return { id: a.id, ok: true };
+    }
+    const side = call.action;
+    if (!c.sides.includes(side)) throw new Skipped(`${label}: this action only follows ${c.sides.join(' and ')} calls`);
+    const opposite = mine().filter((p) => p.side !== side);
+    if (opposite.length) {
+      if (c.onOpposite === 'ignore') throw new Skipped(`${label}: already ${opposite[0].side} ${asset.symbol}, opposite calls are ignored`);
+      for (const p of opposite) await this.closePosition(p, `Opposite call (${label})`, 1);
+      if (c.onOpposite === 'close') { a.state.result = `Closed ${asset.symbol} on his opposite call`; return { id: a.id, ok: true }; }
+    }
+    if (mine().some((p) => p.side === side)) throw new Skipped(`${label}: already ${side} ${asset.symbol} from an earlier call`);
+    const allOpen = this.db.positions.filter((p) => p.status === 'open' && p.boardId === board.id && p.actionId === a.id);
+    if (allOpen.length >= c.maxOpenPositions) throw new Skipped(`${label}: ${allOpen.length} positions already open (limit ${c.maxOpenPositions})`);
+    const { price } = await this.market.price(asset);
+    if (!entryReady(call, side, price, c.maxChasePct)) {
+      if (!c.waitForEntry) throw new Skipped(`${label}: price ${fmtPx(price)} is not at his entry, and waiting is off`);
+      this.cancelPending(board, a, asset.symbol, 'a newer call replaced it');
+      const pend = { id: uid('w_'), boardId: board.id, actionId: a.id, call, side, asset, evidence, createdAt: this.now(), expiresAt: this.now() + c.entryWaitHours * 3600000, status: 'waiting' };
+      (this.db.pending ||= []).push(pend);
+      a.state.result = `Waiting for ${asset.symbol} ${entryWord(call, side)} (now ${fmtPx(price)})`;
+      this.log(board, 'waiting', a.title, `${label} · waiting for the price ${entryWord(call, side)} (now ${fmtPx(price)}), up to ${c.entryWaitHours} h`, { nodeId: a.id, evidence });
+      this.store.save();
+      return { id: a.id, ok: true, pending: pend.id };
+    }
+    return this.executeCall(board, a, call, side, asset, evidence, price, accountId, source);
+  }
+
+  async executeCall(board, a, call, side, asset, evidence, price, accountId, source) {
+    const c = a.config;
+    const broker = this.broker(accountId);
+    const spot = c.instrument === 'spot';
+    let leverage = spot ? 1 : c.leverage;
+    if (!spot && c.useCallLeverage && call.leverage > 0) leverage = Math.min(call.leverage, Math.max(c.leverage, this.settings.maxLeverage || c.leverage));
+    const usd = await this.amountUsd(broker, c.amount);
+    const lv = c.useCallLevels ? sanitizeLevels(call, side, price) : { stopLoss: null, takeProfits: [], notes: [] };
+    // a stop that would cost more than the whole margin is useless with leverage: fall back to the default
+    if (lv.stopLoss && leverage > 1 && Math.abs(price - lv.stopLoss) / price >= 1 / leverage) { lv.notes.push(`his stop is beyond liquidation at ${leverage}×, using −${c.stopLossPct ?? 5}%`); lv.stopLoss = null; }
+    const o = { accountId, asset, side, spot, usd, leverage, trailingStopPct: null, source, notes: lv.notes };
+    if (lv.stopLoss) o.stopLossPrice = lv.stopLoss; else o.stopLossPct = c.stopLossPct ?? (leverage > 1 ? 5 : null);
+    if (lv.takeProfits.length) o.tpPrices = lv.takeProfits; else o.takeProfitPct = c.takeProfitPct;
+    const pos = await this.openPosition(board, a, o);
+    return { id: a.id, ok: true, position: pos.id };
+  }
+
+  cancelPending(board, a, symbol, why) {
+    for (const w of (this.db.pending || []).filter((x) => x.status === 'waiting' && x.boardId === board.id && x.actionId === a.id && x.asset.symbol === symbol)) {
+      w.status = 'cancelled'; w.reason = why;
+      this.log(board, 'skipped', a.title, `Stopped waiting for ${describeCall(w.call)}: ${why}`, { nodeId: a.id });
+    }
+  }
+
+  // entries that wait for his price
+  async checkPending() {
+    const list = (this.db.pending || []).filter((w) => w.status === 'waiting');
+    for (const w of list) {
+      const board = this.db.boards.find((b) => b.id === w.boardId);
+      const a = board?.nodes.find((n) => n.id === w.actionId);
+      if (!board || !a || board.status !== 'on') { if (!board || !a) w.status = 'cancelled'; continue; }
+      if (this.now() > w.expiresAt) { w.status = 'expired'; this.log(board, 'skipped', a.title, `${describeCall(w.call)}: the price never reached his entry, gave up after ${a.config.entryWaitHours} h`, { nodeId: a.id }); continue; }
+      let price;
+      try { price = (await this.market.price(w.asset)).price; } catch { continue; }
+      if (!entryReady(w.call, w.side, price, a.config.maxChasePct)) continue;
+      w.status = 'done';
+      try { await this.executeCall(board, a, w.call, w.side, w.asset, w.evidence, price, a.config.accountId || board.accountId || 'paper', { call: describeCall(w.call), post: w.evidence }); }
+      catch (e) { a.state.result = e.message; this.log(board, e instanceof Blocked ? 'blocked' : e instanceof Skipped ? 'skipped' : 'error', a.title, e.message, { nodeId: a.id }); }
+      this.emit({ type: 'board', board });
+    }
+    if ((this.db.pending || []).length > 500) this.db.pending = this.db.pending.filter((w) => w.status === 'waiting' || this.now() - w.createdAt < 7 * 864e5);
   }
 
   lossToday() {
@@ -218,6 +380,7 @@ export class Engine {
 
   // ----------------------------------------------------------- position watch
   async monitor() {
+    await this.checkPending();
     const open = this.db.positions.filter((p) => p.status === 'open');
     for (const p of open) {
       let price;
@@ -284,6 +447,18 @@ export class Engine {
 }
 
 class Blocked extends Error {}
+class Skipped extends Error {}
+
+// Is the price where his call says to enter?
+export function entryReady(call, side, price, chasePct = 2) {
+  const e = call.entry;
+  if (!e) return true;
+  if (call.condition === 'above') return price >= e;
+  if (call.condition === 'below') return price <= e;
+  // an entry zone: do not chase more than chasePct past his price
+  return side === 'long' ? price <= e * (1 + chasePct / 100) : price >= e * (1 - chasePct / 100);
+}
+const entryWord = (call, side) => (call.condition === 'above' ? `to go above ${fmtPx(call.entry)}` : call.condition === 'below' ? `to go below ${fmtPx(call.entry)}` : side === 'long' ? `to come back near ${fmtPx(call.entry)}` : `to come back near ${fmtPx(call.entry)}`);
 const fmtPx = (n) => (n >= 1000 ? '$' + n.toLocaleString('en-US', { maximumFractionDigits: 2 }) : n >= 1 ? '$' + n.toFixed(2) : '$' + n.toPrecision(4));
 const fmtQty = (n) => (n >= 100 ? n.toFixed(2) : n >= 1 ? n.toFixed(4) : n.toPrecision(4));
 

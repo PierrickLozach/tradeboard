@@ -228,3 +228,19 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   .toolbar .btn.ghost { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+.calls { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.call { background: var(--soft2); border-radius: 10px; padding: 8px 10px; font-size: 13px; line-height: 1.35; border-left: 3px solid #bbb; }
+.call.long { border-left-color: var(--green); } .call.short { border-left-color: var(--red); } .call.close { border-left-color: var(--blue); } .call.update { border-left-color: var(--amber); }
+.call .q { color: var(--muted); font-size: 12px; margin-top: 3px; word-break: break-word; }
+.call a, .result a { color: var(--blue); }
+.coin.any { background: #555 !important; }
+.play.call { border-color: #e7d8a8; background: #fffcf2; }
+.play.skipped, .play.waiting { border-color: #e6e6e6; background: var(--soft2); }
+.play.update { border-color: #f1dfae; }
+.play .post { color: var(--muted); font-size: 12px; margin-top: 4px; border-left: 2px solid var(--line2); padding-left: 8px; }
+.mode-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mode-pick label { border: 1.5px solid var(--line2); border-radius: 10px; padding: 10px 12px; cursor: pointer; font-size: 13px; line-height: 1.4; }
+.mode-pick label:has(input:checked) { border-color: #111; background: var(--soft2); }
+.mode-pick input { margin-right: 6px; }
+.mode-pick b { display: block; margin-bottom: 2px; }

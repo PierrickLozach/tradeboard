@@ -14,12 +14,13 @@ export const DEFAULT_SETTINGS = {
   judgeProviderId: null,       // optional cheaper provider for judging posts
   marketExchange: 'binance',   // public price data for crypto
   tickSeconds: 15,
-  xRssTemplate: '',            // e.g. https://nitter.net/{handle}/rss when no X API token
-  secrets: {}                  // sealed: xBearerToken
+  xSource: null,               // 'xapi' | 'twitterapiio' | 'rss' (null = first one configured)
+  xRssTemplate: '',            // e.g. https://rsshub.example.com/twitter/user/{handle}
+  secrets: {}                  // sealed: x = {bearerToken, twitterapiKey}
 };
 
 export function emptyDb() {
-  return { version: 1, boards: [], accounts: [], providers: [], plays: [], positions: [], paper: {}, settings: structuredClone(DEFAULT_SETTINGS) };
+  return { version: 1, boards: [], accounts: [], providers: [], plays: [], positions: [], pending: [], paper: {}, settings: structuredClone(DEFAULT_SETTINGS) };
 }
 
 export class Store {

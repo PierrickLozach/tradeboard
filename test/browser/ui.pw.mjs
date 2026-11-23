@@ -18,18 +18,23 @@ const ai = http.createServer((req, res) => {
   req.on('data', (c) => (b += c));
   req.on('end', () => {
     const body = JSON.parse(b);
+    const sys = body.messages[0].content;
     const last = body.messages.at(-1).content;
-    const reply = /\$1000/.test(last)
-      ? { reply: 'The board is saved. At 5x leverage a 5% stop closes the position at roughly a 25% loss of the $1000.', rules: [{ title: 'When @DrProfitCrypto recommends going long BTC, open a long', detail: '$1000 at 5x, stop 5%' }, { title: 'When @DrProfitCrypto recommends shorting BTC, open a short', detail: '$1000 at 5x, stop 5%' }], board: { name: 'DrProfitCrypto BTC long/short 5x', nodes: [
-          { id: 'sl', type: 'signal', title: 'DrProfitCrypto recommends going long BTC', config: { kind: 'x', handle: 'DrProfitCrypto', statement: 'DrProfitCrypto recommends going long Bitcoin (BTC)' } },
-          { id: 'ss', type: 'signal', title: 'DrProfitCrypto recommends shorting BTC', config: { kind: 'x', handle: 'DrProfitCrypto', statement: 'DrProfitCrypto recommends shorting Bitcoin (BTC)' } },
-          { id: 'tl', type: 'trigger', config: { mode: 'once' } }, { id: 'ts', type: 'trigger', config: { mode: 'once' } },
-          { id: 'al', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'long', amount: { type: 'usd', value: 1000 }, leverage: 5, stopLossPct: 5 } },
-          { id: 'as', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'short', amount: { type: 'usd', value: 1000 }, leverage: 5, stopLossPct: 5 } }],
-        edges: [{ from: 'sl', to: 'tl' }, { from: 'tl', to: 'al' }, { from: 'ss', to: 'ts' }, { from: 'ts', to: 'as' }] } }
-      : { reply: 'How much?', board: null };
+    let reply;
+    if (/extract the trade calls/.test(sys)) {
+      const post = last.split('"""')[1] || '';
+      reply = /long/i.test(post) ? { calls: [{ asset: 'BTC', market: 'crypto', action: 'long', stopLoss: 59000, takeProfits: [64000, 66000], confidence: 0.95 }], reason: 'explicit long' }
+        : /clos/i.test(post) ? { calls: [{ asset: 'BTC', action: 'close', closePct: 100, confidence: 0.95 }], reason: 'he closed' } : { calls: [], reason: 'no call' };
+    } else if (/\$1000/.test(last)) {
+      reply = { reply: 'The board follows every trade call @DrProfitCrypto posts, on futures at 5×, with $1000 per trade. A 5% stop is used when he gives none (≈ $250 at 5×).', rules: [{ title: 'When @DrProfitCrypto tweets a trade call, follow it with a futures trade at 5×', detail: '$1000 per trade; coin and direction from his post' }], board: { name: 'DrProfitCrypto calls 5×', nodes: [
+          { id: 'sig', type: 'signal', title: 'Trade calls from @DrProfitCrypto', config: { kind: 'x', handle: 'DrProfitCrypto', mode: 'calls', everySeconds: 30 } },
+          { id: 'trg', type: 'trigger', config: { mode: 'every' } },
+          { id: 'act', type: 'action', title: 'Follow his calls at 5×', config: { kind: 'follow', amount: { type: 'usd', value: 1000 }, instrument: 'futures', leverage: 5, stopLossPct: 5 } }],
+        edges: [{ from: 'sig', to: 'trg' }, { from: 'trg', to: 'act' }] } };
+    } else reply = /ready/.test(sys) ? 'ready' : { reply: 'How much per trade?', board: null };
+    reply = typeof reply === 'string' ? reply : JSON.stringify(reply);
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }));
+    res.end(JSON.stringify({ choices: [{ message: { content: reply } }] }));
   });
 });
 await new Promise((r) => ai.listen(0, '127.0.0.1', r));
@@ -95,17 +100,60 @@ try {
   // ---- chat builds the board
   await page.fill('#composer-input', 'The second @DrProfitCrypto tweets, follow his recommendations and trade futures at x5 leverage');
   await page.keyboard.press('Enter');
-  await page.waitForSelector('.msg.assistant:has-text("How much?")');
+  await page.waitForSelector('.msg.assistant:has-text("How much per trade?")');
   await page.fill('#composer-input', '$1000');
   await page.click('#send-btn');
-  await page.waitForSelector('.node.action >> nth=1');
-  assert.equal(await page.locator('.node').count(), 6);
-  assert.equal(await page.locator('.rule').count(), 2);
-  assert.equal(await page.inputValue('#board-name'), 'DrProfitCrypto BTC long/short 5x');
-  await page.waitForSelector('.node.action .chart .px:has-text("$61,520.50")');
-  await page.waitForTimeout(400);
+  await page.waitForSelector('.node.action');
+  assert.equal(await page.locator('.node').count(), 3);
+  assert.equal(await page.locator('.rule').count(), 1);
+  assert.equal(await page.inputValue('#board-name'), 'DrProfitCrypto calls 5×');
+  await page.waitForSelector('.node.signal:has-text("is read for trade calls")');
+  await page.waitForSelector('.node.trigger:has-text("Fires on every new trade call")');
+  await page.waitForSelector('.node.action:has-text("the coin he calls")');
+  await page.waitForSelector('.node.action:has-text("closes when he closes")');
+  assert.equal(await page.inputValue('.node.action [data-field=amount]'), '1000');
+  assert.equal(await page.inputValue('.node.action input[type=range]'), '5');
+  await page.waitForSelector('.msg.assistant:has-text("needs an X source")');
+  await page.waitForTimeout(300);
   await page.screenshot({ path: path.join(OUT, '1-chat-board.png') });
-  ok('chat asks "How much?", then builds 6 blocks with 2 rule cards and charts');
+  ok('chat: "follow his recommendations at x5" → asks how much, then builds trade calls → every call → follow at 5×');
+
+  // ---- the signal and action editors show the new options
+  await page.click('.node.signal [data-act=edit-node]');
+  assert.ok(await page.isChecked('[name=mode][value=calls]'));
+  assert.ok(await page.isVisible('[name=assets]'));
+  assert.ok(!(await page.isVisible('[name=statement]')));
+  await page.check('[name=mode][value=statement]');
+  assert.ok(await page.isVisible('[name=statement]'));
+  await page.check('[name=mode][value=calls]');
+  await page.fill('[name=assets]', 'BTC, ETH');
+  await page.click('[data-m=save]');
+  await page.waitForSelector('.node.signal:has-text("about BTC, ETH")');
+  await page.click('.node.action [data-act=edit-node]');
+  assert.equal(await page.inputValue('[name=kind]'), 'follow');
+  assert.equal(await page.inputValue('[name=famount]'), '1000');
+  assert.equal(await page.inputValue('[name=fleverage]'), '5');
+  assert.ok(await page.isChecked('[name=useCallLevels]'));
+  await page.selectOption('[name=onOpposite]', 'close');
+  await page.click('[data-m=save]');
+  await page.waitForSelector('.node.action:has-text("closes on an opposite call")');
+  ok('editors: trade-calls mode with coin filter; follow action with amount, leverage, his levels, opposite calls');
+
+  // ---- settings: X source and BloFin help
+  await page.click('.top [data-act=settings]');
+  await page.click('.set-tabs [data-tab=data]');
+  await page.waitForSelector('.callout:has-text("X is not connected yet")');
+  await page.fill('[name=twitterapiKey]', 'tw-test-key-123');
+  await page.click('[data-save]');
+  await page.waitForSelector('.callout:has-text("X is connected")');
+  await page.click('.set-tabs [data-tab=accounts]');
+  await page.click('[data-add]');
+  await page.selectOption('[name=exchange]', 'blofin');
+  assert.ok(await page.isVisible('#excreds [name=password]'), 'BloFin asks for the passphrase');
+  await page.waitForSelector('.callout:has-text("BloFin is futures only")');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  ok('settings: twitterapi.io key saved (X connected); BloFin form asks key, secret, passphrase with its own help');
 
   // ---- manual board: + Signal / + Trigger / + Action
   await page.click('[data-act=new-board]');
@@ -220,8 +268,35 @@ try {
   // ---- boards list
   assert.equal(await page.locator('.recent').count(), 2);
   await page.click('.recent >> nth=1');
-  await page.waitForSelector('.node.signal >> nth=1');
+  await page.waitForSelector('.node.signal:has-text("is read for trade calls")');
   ok('recent boards switch');
+
+  // ---- live follow: a post arrives (through a webhook signal in calls mode), the AI reads it, the paper trade follows
+  btc = 61520.5;
+  const fb = await api('/api/boards', { method: 'POST', body: { name: 'Follow via webhook' } });
+  const g = await api(`/api/boards/${fb.id}/graph`, { method: 'PUT', body: { nodes: [
+    { id: 'w', type: 'signal', config: { kind: 'webhook', mode: 'calls' } }, { id: 't', type: 'trigger', config: { mode: 'every' } },
+    { id: 'f', type: 'action', config: { kind: 'follow', amount: { type: 'usd', value: 500 }, leverage: 3 } }], edges: [{ from: 'w', to: 't' }, { from: 't', to: 'f' }] } });
+  const token = g.nodes.find((n) => n.id === 'w').config.token;
+  await page.goto(base + '/board/' + fb.id);
+  await page.waitForSelector('.node.signal:has-text("Trade calls sent to the webhook")');
+  await page.click('#run-btn');
+  await page.waitForSelector('#run-btn.on');
+  await fetch(`${base}/hooks/${token}`, { method: 'POST', body: 'Going long BTC here, SL 59k, TP 64k / 66k' });
+  await tb.engine.tick();
+  await page.waitForSelector('.node.signal .call.long:has-text("Long BTC · stop 59,000 · TP 64,000 / 66,000")');
+  await page.waitForSelector('.node.action .result:has-text("Open: long")');
+  const fp = tb.store.data.positions.find((p) => p.boardId === fb.id);
+  assert.equal(fp.leverage, 3); assert.equal(fp.stopLossPrice, 59000); assert.deepEqual(fp.tpSteps.map((x) => x.price), [64000, 66000]);
+  await page.click('[data-tab=plays]');
+  await page.waitForSelector('.play.call:has-text("Long BTC")');
+  await page.waitForSelector('.play.call .post:has-text("Going long BTC here")');
+  await page.screenshot({ path: path.join(OUT, '4-follow.png') });
+  await fetch(`${base}/hooks/${token}`, { method: 'POST', body: 'Closed BTC, done for today' });
+  await tb.engine.tick();
+  assert.equal(fp.status, 'closed');
+  await page.waitForSelector('.play.close:has-text("He closed")');
+  ok('a post with a call opens the paper trade with his stop and targets; his "closing" post closes it; Plays shows the post');
 
   // ---- phone width
   await page.setViewportSize({ width: 390, height: 844 });

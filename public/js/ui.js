@@ -102,6 +102,7 @@ export function formValues(el) {
   const o = {};
   for (const i of el.querySelectorAll('input[name], select[name], textarea[name]')) {
     if (i.closest('[hidden]')) continue;
+    if (i.type === 'radio') { if (i.checked) o[i.name] = i.value; continue; }
     o[i.name] = i.type === 'checkbox' ? i.checked : i.value;
   }
   return o;
@@ -111,7 +112,7 @@ export function wireShowIf(el) {
   const apply = () => {
     for (const w of el.querySelectorAll('[data-showif]')) {
       const cond = JSON.parse(w.dataset.showif);
-      w.hidden = !Object.entries(cond).every(([k, v]) => { const s = el.querySelector(`[name="${k}"]`); return s && (Array.isArray(v) ? v.includes(s.value) : s.value === v); });
+      w.hidden = !Object.entries(cond).every(([k, v]) => { const s = el.querySelector(`[name="${k}"]:checked`) || el.querySelector(`[name="${k}"]:not([type=radio])`); return s && (Array.isArray(v) ? v.includes(s.value) : s.value === v); });
     }
   };
   el.addEventListener('change', apply);

@@ -7,6 +7,7 @@ const num = (v, d = null) => (v === '' || v == null || !isFinite(Number(v)) ? d 
 const str = (v, max = 500) => (v == null ? '' : String(v).slice(0, max));
 const pick = (v, list, d) => (list.includes(v) ? v : d);
 
+const TEXT_KINDS = ['x', 'telegram', 'rss', 'news', 'webhook'];
 export function normalizeSignal(c = {}) {
   const kind = pick(c.kind, Object.keys(SIGNAL_KINDS), 'price');
   const o = { kind };
@@ -24,13 +25,26 @@ export function normalizeSignal(c = {}) {
     else if (o.indicator.endsWith('cross')) { o.fast = num(c.fast, 20); o.slow = num(c.slow, 50); }
     else o.period = num(c.period, 50);
   }
-  if (kind === 'x') { o.handle = str(c.handle, 30).replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, ''); o.statement = str(c.statement); }
+  if (kind === 'x') { o.handle = str(c.handle, 30).replace(/^@/, '').replace(/[^A-Za-z0-9_]/g, ''); o.statement = str(c.statement); if (c.includeReplies) o.includeReplies = true; }
+  if (kind === 'telegram') { o.channel = str(c.channel, 100).replace(/^@|^https?:\/\/t\.me\/(s\/)?/g, '').replace(/[^A-Za-z0-9_].*$/, ''); o.statement = str(c.statement); }
   if (kind === 'rss') { o.url = str(c.url, 1000); o.statement = str(c.statement); }
   if (kind === 'news') { o.query = str(c.query, 200); o.statement = str(c.statement); }
   if (kind === 'webhook') { o.statement = str(c.statement); o.token = /^[a-z0-9]{12,40}$/.test(c.token || '') ? c.token : uid().padEnd(12, '0') + uid(); }
+  if (TEXT_KINDS.includes(kind)) {
+    // "calls": the AI reads each post as trade calls to follow; "statement": yes/no on one statement
+    o.mode = c.mode === 'calls' || (!c.statement && c.mode !== 'statement' && kind !== 'webhook' && kind !== 'news' && kind !== 'rss') ? 'calls' : 'statement';
+    if (o.mode === 'calls') {
+      delete o.statement;
+      if (Array.isArray(c.assets) && c.assets.length) o.assets = c.assets.map((a) => str(a, 15).toUpperCase().replace(/^\$/, '')).filter(Boolean).slice(0, 30);
+      const sides = Array.isArray(c.sides) ? c.sides.filter((x) => ['long', 'short', 'close', 'update'].includes(x)) : [];
+      if (sides.length && sides.length < 4) o.sides = sides;
+      o.minConfidence = Math.min(1, Math.max(0.3, num(c.minConfidence, 0.7)));
+    }
+    if (num(c.maxAgeMinutes)) o.maxAgeMinutes = Math.max(5, num(c.maxAgeMinutes));
+  }
   if (kind === 'time') o.at = isNaN(Date.parse(c.at)) ? new Date(Date.now() + 36e5).toISOString() : new Date(c.at).toISOString();
   if (Array.isArray(c.keywords)) o.keywords = c.keywords.map((k) => str(k, 60)).filter(Boolean).slice(0, 8);
-  if (num(c.everySeconds)) o.everySeconds = Math.max(30, num(c.everySeconds));
+  if (num(c.everySeconds)) o.everySeconds = Math.max(kind === 'telegram' || kind === 'x' ? 15 : 30, num(c.everySeconds));
   return o;
 }
 
@@ -48,9 +62,32 @@ export function normalizeTrigger(c = {}) {
 }
 
 export function normalizeAction(c = {}) {
-  const kind = pick(c.kind, ['trade', 'close', 'notify'], 'trade');
+  const kind = pick(c.kind, ['trade', 'follow', 'close', 'notify'], 'trade');
   const o = { kind };
   if (kind === 'notify') { o.url = str(c.url, 1000); o.message = str(c.message, 1000); return o; }
+  if (kind === 'follow') {
+    // trades whatever call the connected signal found: coin, direction and (optionally) his levels from the post
+    if (c.accountId) o.accountId = str(c.accountId, 40);
+    const amt = c.amount || {};
+    o.amount = { type: pick(amt.type, ['usd', 'pct'], 'usd'), value: Math.max(0, num(amt.value, num(c.usd, 100))) };
+    o.instrument = pick(c.instrument, ['futures', 'spot'], 'futures');
+    o.leverage = o.instrument === 'spot' ? 1 : Math.min(125, Math.max(1, num(c.leverage, 1)));
+    o.useCallLeverage = c.useCallLeverage === true;
+    o.useCallLevels = c.useCallLevels !== false;
+    o.stopLossPct = num(c.stopLossPct) != null ? Math.abs(num(c.stopLossPct)) : null;
+    o.takeProfitPct = num(c.takeProfitPct) != null ? Math.abs(num(c.takeProfitPct)) : null;
+    o.sides = (Array.isArray(c.sides) ? c.sides : ['long', 'short']).filter((x) => ['long', 'short'].includes(x));
+    if (!o.sides.length) o.sides = ['long', 'short'];
+    if (o.instrument === 'spot') o.sides = ['long'];
+    o.onOpposite = pick(c.onOpposite, ['flip', 'close', 'ignore'], 'flip');
+    o.followCloses = c.followCloses !== false;
+    o.followUpdates = c.followUpdates !== false;
+    o.waitForEntry = c.waitForEntry !== false;
+    o.entryWaitHours = Math.min(168, Math.max(0.25, num(c.entryWaitHours, 24)));
+    o.maxChasePct = Math.min(50, Math.max(0, num(c.maxChasePct, 2)));
+    o.maxOpenPositions = Math.min(50, Math.max(1, num(c.maxOpenPositions, 5)));
+    return o;
+  }
   o.asset = str(c.asset || 'BTC', 20);
   if (c.market) o.market = pick(c.market, ['crypto', 'stock', 'forex', 'commodity', 'index'], undefined);
   if (c.accountId) o.accountId = str(c.accountId, 40);
@@ -152,15 +189,17 @@ export function autoTitle(type, c) {
       case 'price': return `${c.asset} ${c.op.replace('_', ' ')} ${c.value}`;
       case 'change': return `${c.asset} ${c.direction === 'down' ? 'drops' : c.direction === 'up' ? 'rises' : 'moves'} ${c.pct}% in ${c.window}`;
       case 'indicator': return c.indicator === 'rsi' ? `${c.asset} RSI ${c.op} ${c.value} (${c.timeframe})` : `${c.asset} ${c.indicator.toUpperCase().replace('_', ' ')} (${c.timeframe})`;
-      case 'x': return c.statement || `New post from @${c.handle}`;
-      case 'news': return c.statement || `News about ${c.query}`;
-      case 'rss': return c.statement || 'New item in feed';
-      case 'webhook': return c.statement || 'Webhook received';
+      case 'x': return c.mode === 'calls' ? `Trade calls from @${c.handle}` : c.statement || `New post from @${c.handle}`;
+      case 'telegram': return c.mode === 'calls' ? `Trade calls on t.me/${c.channel}` : c.statement || `New post on t.me/${c.channel}`;
+      case 'news': return c.mode === 'calls' ? `Trade calls in news about ${c.query}` : c.statement || `News about ${c.query}`;
+      case 'rss': return c.mode === 'calls' ? 'Trade calls in the feed' : c.statement || 'New item in feed';
+      case 'webhook': return c.mode === 'calls' ? 'Trade calls sent to the webhook' : c.statement || 'Webhook received';
       case 'time': return 'At ' + new Date(c.at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
     }
   }
   if (type === 'trigger') return c.mode === 'schedule' ? 'On a schedule' : c.mode === 'every' ? 'Every time this is true' : 'Once, when this is true';
   if (c.kind === 'notify') return 'Send a notification';
+  if (c.kind === 'follow') return 'Follow the call';
   if (c.kind === 'close') return `Close ${c.asset} position`;
   return `${sideWord[c.side]} ${c.asset}`;
 }

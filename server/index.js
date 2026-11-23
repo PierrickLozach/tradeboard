@@ -75,6 +75,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     const out = structuredClone(b);
     for (const n of out.nodes) if (n.state) { delete n.state.seen; delete n.state.inbox; }
     out.positions = db.positions.filter((p) => p.boardId === b.id && p.status === 'open');
+    out.pending = (db.pending || []).filter((w) => w.boardId === b.id && w.status === 'waiting');
     return out;
   }
   const boardSummary = (b) => ({ id: b.id, name: b.name, status: b.status, updatedAt: b.updatedAt, accountId: b.accountId });
@@ -112,7 +113,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   function publicSettings() {
     const { secrets, ...s } = db.settings;
     const x = box.open(secrets?.x) || {};
-    return { ...s, xBearerToken: mask(x.bearerToken) };
+    return { ...s, xBearerToken: mask(x.bearerToken), twitterapiKey: mask(x.twitterapiKey) };
   }
   app.patch('/api/settings', wrap((req) => {
     const b = req.body || {};
@@ -123,9 +124,24 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     for (const k of ['defaultProviderId', 'judgeProviderId']) if (k in b) s[k] = b[k] || null;
     if ('xRssTemplate' in b) s.xRssTemplate = String(b.xRssTemplate || '').trim();
     if ('marketExchange' in b) { s.marketExchange = String(b.marketExchange || 'binance'); market.setExchange(s.marketExchange); }
-    if ('xBearerToken' in b && !String(b.xBearerToken || '').startsWith('••••')) { s.secrets ||= {}; s.secrets.x = b.xBearerToken ? box.seal({ bearerToken: String(b.xBearerToken).trim() }) : null; }
+    if ('xSource' in b) s.xSource = ['xapi', 'twitterapiio', 'rss'].includes(b.xSource) ? b.xSource : null;
+    for (const [field, key] of [['xBearerToken', 'bearerToken'], ['twitterapiKey', 'twitterapiKey']]) {
+      if (!(field in b) || String(b[field] ?? '').startsWith('••••')) continue;
+      s.secrets ||= {};
+      const x = box.open(s.secrets.x) || {};
+      if (b[field]) x[key] = String(b[field]).trim(); else if (b[field] === null) delete x[key]; else continue;
+      s.secrets.x = box.seal(x);
+    }
     store.save();
     return publicSettings();
+  }));
+
+  app.post('/api/sources/test', wrap(async (req) => {
+    const { kind = 'x', handle = 'elonmusk', channel } = req.body || {};
+    const { xItems, telegramItems } = await import('./signals/sources.js');
+    const t0 = Date.now();
+    const items = kind === 'telegram' ? await telegramItems({ channel }, { fetch: fetchImpl }) : await xItems({ handle, includeReplies: false }, {}, { fetch: fetchImpl, x: engine.xSource() });
+    return { ok: true, ms: Date.now() - t0, count: items.length, latest: items[0] ? { text: items[0].text.slice(0, 200), at: items[0].at, url: items[0].url } : null };
   }));
 
   // ---------- AI providers
@@ -303,8 +319,9 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.post('/api/boards/:id/nodes/:nid/reset', wrap((req) => { const b = getBoard(req.params.id); const n = b.nodes.find((x) => x.id === req.params.nid); if (n) n.state = n.type === 'signal' ? { seen: n.state.seen, primed: n.state.primed } : {}; touch(b); return publicBoard(b); }));
   app.get('/api/boards/:id/plays', wrap((req) => {
     const b = getBoard(req.params.id);
-    return { plays: db.plays.filter((p) => p.boardId === b.id).slice(-300).reverse(), positions: db.positions.filter((p) => p.boardId === b.id).slice(-100).reverse() };
+    return { plays: db.plays.filter((p) => p.boardId === b.id).slice(-300).reverse(), positions: db.positions.filter((p) => p.boardId === b.id).slice(-100).reverse(), pending: (db.pending || []).filter((w) => w.boardId === b.id && w.status === 'waiting') };
   }));
+  app.delete('/api/pending/:id', wrap((req) => { const w = (db.pending || []).find((x) => x.id === req.params.id); if (w) { w.status = 'cancelled'; w.reason = 'cancelled by hand'; store.save(); } }));
   app.post('/api/positions/:id/close', wrap(async (req) => {
     const p = db.positions.find((x) => x.id === req.params.id && x.status === 'open') || (() => { throw err('Open position not found', 404); })();
     const acct = engine.broker(p.accountId);

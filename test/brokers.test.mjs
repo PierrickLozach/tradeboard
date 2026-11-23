@@ -74,7 +74,7 @@ test('ccxt: close a futures position with a reduce-only order', async () => {
   const ex = fakeExchange();
   const b = new CcxtBroker({ config: { exchange: 'okx' }, secrets: {} }, { exchangeFactory: () => ex });
   const r = await b.close({ asset: { symbol: 'BTC', market: 'crypto' }, side: 'long' });
-  assert.deepEqual(ex.calls.at(-1), ['createOrder', 'BTC/USDT:USDT', 'market', 'sell', 100, { reduceOnly: true }]);
+  assert.deepEqual(ex.calls.at(-1), ['createOrder', 'BTC/USDT:USDT', 'market', 'sell', 100, { reduceOnly: true, marginMode: 'isolated' }], 'OKX gets the margin mode on every order');
   assert.equal(r.qty, 0.1);
 });
 
@@ -156,4 +156,48 @@ test('IBKR: contract lookup, market order, confirms the warning prompts', async 
 
 test('makeBroker rejects unknown platforms', () => {
   assert.throws(() => makeBroker({ platform: 'nope' }, {}), /Unknown platform/);
+});
+
+test('BloFin: margin mode sent with leverage and every order, broker id dropped when the key refuses it', async () => {
+  const ex = fakeExchange();
+  ex.name = 'BloFin';
+  const levCalls = [];
+  ex.setLeverage = async (l, s, p) => levCalls.push([l, s, p]);
+  ex.setMarginMode = async () => { throw new Error('must not be called for BloFin'); };
+  let refused = 0;
+  const orig = ex.createOrder;
+  ex.createOrder = async (...a) => { if (a[5].brokerId === undefined && refused++ === 0) throw new Error('blofin {"code":"152011","msg":"Transaction API Key does not support brokerId"}'); return orig(...a); };
+  const b = new CcxtBroker({ config: { exchange: 'blofin', defaultType: 'swap', marginMode: 'isolated' }, secrets: { apiKey: 'k', secret: 's', password: 'p' } }, { exchangeFactory: () => ex });
+  await b.open({ asset: { symbol: 'BTC', market: 'crypto' }, side: 'long', usd: 1000, leverage: 5, stopLossPrice: 47500 });
+  assert.deepEqual(levCalls[0], [5, 'BTC/USDT:USDT', { marginMode: 'isolated' }]);
+  const orders = ex.calls.filter((c) => c[0] === 'createOrder');
+  assert.equal(orders[0][5].marginMode, 'isolated');
+  assert.equal(orders[0][5].brokerId, '', 'retried without the ccxt broker id');
+  assert.deepEqual(orders[0][5].stopLoss, { triggerPrice: 47500 });
+  await b.open({ asset: { symbol: 'BTC', market: 'crypto' }, side: 'short', usd: 100, leverage: 2 });
+  assert.equal(ex.calls.filter((c) => c[0] === 'createOrder').at(-1)[5].brokerId, '', 'remembered');
+});
+
+test('BloFin has no spot market: a spot buy becomes a 1x perpetual long', async () => {
+  const ex = fakeExchange();
+  ex.name = 'BloFin';
+  delete ex.markets['BTC/USDT'];
+  const levCalls = [];
+  ex.setLeverage = async (l, s, p) => levCalls.push(l);
+  const b = new CcxtBroker({ config: { exchange: 'blofin', defaultType: 'swap' }, secrets: {} }, { exchangeFactory: () => ex });
+  const f = await b.open({ asset: { symbol: 'BTC', market: 'crypto' }, side: 'long', spot: true, usd: 100, leverage: 1 });
+  assert.deepEqual(levCalls, [1]);
+  const o = ex.calls.find((c) => c[0] === 'createOrder');
+  assert.equal(o[1], 'BTC/USDT:USDT');
+  assert.equal(o[4], 2, '$100 / $50000 = 0.002 BTC = 2 contracts');
+  assert.match(f.notes[0], /no spot market/);
+});
+
+test('real ccxt BloFin: listed as popular, needs key + secret + passphrase, has a demo endpoint', () => {
+  const e = ccxtExchanges().find((x) => x.id === 'blofin');
+  assert.ok(e && e.popular && e.futures && e.sandbox);
+  assert.deepEqual(e.credentials.sort(), ['apiKey', 'password', 'secret']);
+  const b = new CcxtBroker({ config: { exchange: 'blofin', sandbox: true }, secrets: { apiKey: 'a', secret: 'b', password: 'c' } });
+  assert.equal(b.live, false);
+  assert.match(b.ex.urls.api.rest, /demo-trading-openapi\.blofin\.com/);
 });

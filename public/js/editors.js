@@ -12,7 +12,9 @@ const MARKETS = [['', 'Detect'], ['crypto', 'Crypto'], ['stock', 'Stock / ETF'],
 export function editSignal(node, { kinds, onSave, isNew }) {
   const c = node?.config || { kind: 'price', asset: 'BTC', op: 'below', value: '' };
   const K = (k) => ({ kind: k });
-  const text = ['x', 'news', 'rss', 'webhook'];
+  const text = ['x', 'telegram', 'news', 'rss', 'webhook'];
+  const mode = c.mode || (c.kind === 'x' || c.kind === 'telegram' ? 'calls' : 'statement');
+  const sideBox = (v, l) => `<label class="check"><input type="checkbox" name="cs_${v}" ${!c.sides || c.sides.includes(v) ? 'checked' : ''}>${l}</label>`;
   const hookUrl = c.token ? `${location.origin}/hooks/${c.token}` : '';
   const body = `
     ${sel('kind', 'Watch', Object.entries(kinds).map(([k, v]) => [k, v.label]), c.kind)}
@@ -32,11 +34,22 @@ export function editSignal(node, { kinds, onSave, isNew }) {
       ${inp('slow', 'Slow', c.slow ?? 50, { type: 'number', showIf: { indicator: ['sma_cross', 'ema_cross'] } })}
     </div>
     ${inp('handle', 'X account', c.handle ? '@' + c.handle : '', { showIf: K('x'), ph: '@DrProfitCrypto' })}
+    ${inp('channel', 'Telegram channel', c.channel || '', { showIf: K('telegram'), ph: 'channel name, from t.me/<name>', hint: 'Public channels only (the ones you can open at t.me/s/<name>). No key needed.' })}
+    <div class="field" data-showif='{"kind":["x","telegram","rss","webhook","news"]}'><span>Read each new post as</span><div class="mode-pick">
+      <label><input type="radio" name="mode" value="calls" ${mode === 'calls' ? 'checked' : ''}><b>Trade calls to follow</b>An AI finds the coin, long / short / close, entry, stop and targets he gives in every post.</label>
+      <label><input type="radio" name="mode" value="statement" ${mode === 'statement' ? 'checked' : ''}><b>One statement</b>Yes when a post says one thing you write, e.g. “he is buying DOGE”.</label>
+    </div></div>
+    <div data-showif='{"kind":["x","telegram","rss","webhook","news"],"mode":"calls"}' class="list">
+      ${inp('assets', 'Only these coins (optional)', (c.assets || []).join(', '), { ph: 'BTC, ETH, SOL — empty = any coin he calls' })}
+      <div class="field"><span>Follow these calls</span><div class="kv">${sideBox('long', 'Longs')}${sideBox('short', 'Shorts')}${sideBox('close', 'Closes')}${sideBox('update', 'Stop / target updates')}</div></div>
+      ${sel('minConfidence', 'How sure the AI must be', [['0.6', 'A bit (more trades, more mistakes)'], ['0.7', 'Fairly (default)'], ['0.85', 'Very (only explicit calls)']], String(c.minConfidence ?? 0.7))}
+      <label class="check" data-showif='{"kind":"x"}'><input type="checkbox" name="includeReplies" ${c.includeReplies ? 'checked' : ''}> Also read his replies to other people (his replies to his own posts are always read)</label>
+    </div>
     ${inp('query', 'Search the news for', c.query, { showIf: K('news'), ph: 'bitcoin ETF' })}
     ${inp('url', 'Feed URL', c.url, { showIf: K('rss'), ph: 'https://www.reddit.com/r/CryptoCurrency/.rss', hint: 'Any RSS or Atom feed: blogs, Substack, Reddit (.rss), YouTube channels (https://www.youtube.com/feeds/videos.xml?channel_id=…).' })}
-    ${inp('statement', 'It says that…', c.statement, { showIf: K(text), ph: 'DrProfitCrypto recommends going long BTC', hint: 'An AI reads every new item and checks that it clearly says this. Leave empty on a webhook to fire on any call.' })}
+    ${inp('statement', 'It says that…', c.statement, { showIf: { kind: text, mode: 'statement' }, ph: 'Elon Musk says he is buying Dogecoin', hint: 'An AI reads every new item and checks that it clearly says this. Leave empty on a webhook to fire on any call.' })}
     ${inp('keywords', 'Must contain (optional)', (c.keywords || []).join(', '), { showIf: K(text), ph: 'btc|bitcoin, long', hint: 'Comma-separated; use | for alternatives. Items without them are skipped before the AI reads them (cheaper).' })}
-    ${inp('everySeconds', 'Check every (seconds)', c.everySeconds ?? '', { showIf: K(['x', 'news', 'rss']), type: 'number', ph: c.kind === 'x' ? '300' : '120', hint: 'The X API free tier allows few reads: keep 300 s or more.' })}
+    ${inp('everySeconds', 'Check every (seconds)', c.everySeconds ?? '', { showIf: K(['x', 'telegram', 'news', 'rss']), type: 'number', ph: '60', hint: 'X: 15 s or more. Each check costs about $0.00015 on twitterapi.io (≈ $6/month at 60 s); on the official X API only new posts are billed ($0.005 each).' })}
     ${inp('at', 'Date and time', localDT(c.at), { showIf: K('time'), type: 'datetime-local' })}
     <div data-showif='{"kind":"webhook"}' class="field"><span>Webhook URL</span>${hookUrl ? `<div class="copy"><input readonly value="${esc(hookUrl)}"><button type="button" class="btn small" data-copy="${esc(hookUrl)}">Copy</button></div><span class="hint">POST anything to it (TradingView: Alert → Notifications → Webhook URL). Keep it secret: anyone with it can fire this signal. TradingView needs a public address (see the README).</span>` : '<span class="hint">The URL appears once the signal is saved.</span>'}</div>
     ${inp('title', 'Title on the board (optional)', node?.title || '', { ph: 'Written for you' })}`;
@@ -51,15 +64,27 @@ export function editSignal(node, { kinds, onSave, isNew }) {
       if (v.kind === 'price') Object.assign(cfg, { op: v.op, value: Number(v.value) });
       if (v.kind === 'change') Object.assign(cfg, { direction: v.direction, pct: Number(v.pct), window: v.window });
       if (v.kind === 'indicator') Object.assign(cfg, { indicator: v.indicator, timeframe: v.timeframe, op: v.iop, period: Number(v.period) || undefined, value: Number(v.ivalue), fast: Number(v.fast) || undefined, slow: Number(v.slow) || undefined });
-      if (v.kind === 'x') cfg.handle = v.handle;
+      if (v.kind === 'x') { cfg.handle = v.handle; cfg.includeReplies = !!v.includeReplies; }
+      if (v.kind === 'telegram') cfg.channel = v.channel;
       if (v.kind === 'news') cfg.query = v.query;
       if (v.kind === 'rss') cfg.url = v.url;
-      if (text.includes(v.kind)) { cfg.statement = v.statement; cfg.keywords = v.keywords.split(',').map((x) => x.trim()).filter(Boolean); if (v.everySeconds) cfg.everySeconds = Number(v.everySeconds); }
+      if (text.includes(v.kind)) {
+        cfg.mode = v.mode || 'statement';
+        if (cfg.mode === 'calls') {
+          cfg.assets = (v.assets || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
+          cfg.sides = ['long', 'short', 'close', 'update'].filter((x) => el.querySelector(`[name=cs_${x}]`)?.checked);
+          cfg.minConfidence = Number(v.minConfidence) || 0.7;
+          if (!cfg.sides.length) throw new Error('Pick at least one kind of call to follow');
+        }
+      }
+      if (text.includes(v.kind)) { cfg.statement = cfg.mode === 'calls' ? '' : v.statement; cfg.keywords = v.keywords.split(',').map((x) => x.trim()).filter(Boolean); if (v.everySeconds) cfg.everySeconds = Number(v.everySeconds); }
       if (v.kind === 'webhook' && c.token) cfg.token = c.token;
       if (v.kind === 'time') cfg.at = fromLocal(v.at);
       const needsAsset = ['price', 'change', 'indicator'].includes(v.kind) && !cfg.asset;
       if (needsAsset) throw new Error('Which asset?');
       if (v.kind === 'price' && !v.value) throw new Error('Which price level?');
+      if (v.kind === 'x' && !v.handle.replace('@', '').trim()) throw new Error('Which X account?');
+      if (v.kind === 'telegram' && !v.channel.trim()) throw new Error('Which Telegram channel?');
       await onSave({ config: cfg, title: v.title.trim() });
     }
   });
@@ -118,7 +143,34 @@ export function editAction(node, { accounts, board, onSave, onRun, isNew }) {
   const acctOpts = [['', `Board account (${accounts.find((a) => a.id === board.accountId)?.name || 'Paper trading'})`], ...accounts.map((a) => [a.id, a.name])];
   const T = (k) => ({ kind: k });
   const body = `
-    ${sel('kind', 'Do', [['trade', 'Open a trade'], ['close', 'Close a position'], ['notify', 'Send a notification']], c.kind)}
+    ${sel('kind', 'Do', [['trade', 'Open a trade'], ['follow', 'Follow the trade call from the post'], ['close', 'Close a position'], ['notify', 'Send a notification']], c.kind)}
+    <div data-showif='{"kind":"follow"}' class="list">
+      <p class="hint muted">Coin and direction come from each post the signal reads. You choose the size and the risk.</p>
+      <div class="grid2">
+        ${inp('famount', 'Amount per trade', c.kind === 'follow' ? c.amount?.value : 100, { type: 'number' })}
+        ${sel('famountType', 'In', [['usd', 'Dollars (margin)'], ['pct', '% of free balance']], c.amount?.type || 'usd')}
+      </div>
+      <div class="grid2">
+        ${sel('instrument', 'Trade as', [['futures', 'Futures (long and short, leverage)'], ['spot', 'Spot (buy only, no leverage)']], c.instrument || 'futures')}
+        ${inp('fleverage', 'Leverage (×)', c.kind === 'follow' ? c.leverage : 1, { type: 'number', showIf: { instrument: 'futures' } })}
+      </div>
+      <label class="check" data-showif='{"instrument":"futures"}'><input type="checkbox" name="useCallLeverage" ${c.useCallLeverage ? 'checked' : ''}> Use his leverage when he gives one (capped by Settings → Safety)</label>
+      <div class="field" data-showif='{"instrument":"futures"}'><span>Follow</span><div class="kv"><label class="check"><input type="checkbox" name="fs_long" ${!c.sides || c.sides.includes('long') ? 'checked' : ''}>his longs</label><label class="check"><input type="checkbox" name="fs_short" ${!c.sides || c.sides.includes('short') ? 'checked' : ''}>his shorts</label></div></div>
+      <label class="check"><input type="checkbox" name="useCallLevels" ${c.useCallLevels !== false ? 'checked' : ''}> Use his stop and targets when the post gives them</label>
+      <div class="grid2">
+        ${inp('fstop', 'Stop when he gives none (−% price)', c.kind === 'follow' ? c.stopLossPct ?? '' : 5, { type: 'number', ph: '5' })}
+        ${inp('ftp', 'Take profit when he gives none (+%)', c.kind === 'follow' ? c.takeProfitPct ?? '' : '', { type: 'number', ph: 'none' })}
+      </div>
+      <label class="check"><input type="checkbox" name="followCloses" ${c.followCloses !== false ? 'checked' : ''}> Close when he says he closed or took profit</label>
+      <label class="check"><input type="checkbox" name="followUpdates" ${c.followUpdates !== false ? 'checked' : ''}> Move the stop / targets when he does</label>
+      ${sel('onOpposite', 'When he calls the other direction on a coin already open', [['flip', 'Close it and open the new direction'], ['close', 'Only close it'], ['ignore', 'Ignore the new call']], c.onOpposite || 'flip')}
+      <div class="grid3">
+        ${inp('maxChasePct', 'Skip if price is past his entry by (%)', c.maxChasePct ?? 2, { type: 'number' })}
+        ${inp('entryWaitHours', 'Wait for his entry up to (hours)', c.entryWaitHours ?? 24, { type: 'number' })}
+        ${inp('maxOpenPositions', 'Max open positions', c.maxOpenPositions ?? 5, { type: 'number' })}
+      </div>
+      <label class="check"><input type="checkbox" name="waitForEntry" ${c.waitForEntry !== false ? 'checked' : ''}> When his post gives an entry price (“long above 62k”, “buy at 58k”), wait for it</label>
+    </div>
     <div class="grid2">
       ${inp('asset', 'Asset', c.asset, { showIf: T(['trade', 'close']), ph: 'BTC, ETH, AAPL, EUR/USD' })}
       ${sel('market', 'Market', MARKETS, c.market || '', T(['trade', 'close']))}
@@ -141,13 +193,13 @@ export function editAction(node, { accounts, board, onSave, onRun, isNew }) {
       ${sel('closeSide', 'Which position', [['any', 'Any'], ['long', 'Long'], ['short', 'Short']], c.side || 'any')}
       ${inp('fraction', 'Close (% of it)', c.fraction ?? 100, { type: 'number' })}
     </div>
-    ${sel('accountId', 'Trading account', acctOpts, c.accountId || '', T(['trade', 'close']))}
+    ${sel('accountId', 'Trading account', acctOpts, c.accountId || '', T(['trade', 'close', 'follow']))}
     ${inp('url', 'Webhook URL', c.url, { showIf: T('notify'), ph: 'https://hooks.slack.com/services/… or https://ntfy.sh/my-topic', hint: 'Slack, Discord, Teams incoming webhooks, ntfy.sh, Zapier/Make, or your own endpoint. It receives JSON with "text" and "content".' })}
     ${inp('message', 'Message', c.message, { showIf: T('notify'), ph: 'BTC long signal fired' })}
     ${inp('title', 'Title on the board (optional)', node?.title || '', { ph: 'Written for you' })}`;
   modal({
     title: isNew ? 'New action' : 'Edit action', body,
-    left: !isNew && c.kind !== 'notify' ? [{ label: 'Run now', act: 'run' }] : !isNew ? [{ label: 'Send a test', act: 'run' }] : [],
+    left: !isNew && c.kind === 'notify' ? [{ label: 'Send a test', act: 'run' }] : !isNew && c.kind !== 'follow' ? [{ label: 'Run now', act: 'run' }] : [],
     buttons: [{ label: 'Cancel', act: 'cancel' }, { label: isNew ? 'Add' : 'Save', act: 'save', kind: 'primary' }],
     onOpen: (el) => {
       wireShowIf(el);
@@ -161,7 +213,17 @@ export function editAction(node, { accounts, board, onSave, onRun, isNew }) {
       const v = formValues(el);
       const cfg = { kind: v.kind };
       if (v.kind === 'notify') Object.assign(cfg, { url: v.url.trim(), message: v.message });
-      else {
+      else if (v.kind === 'follow') {
+        Object.assign(cfg, {
+          accountId: v.accountId || null, amount: { type: v.famountType, value: Number(v.famount) || 0 }, instrument: v.instrument, leverage: Number(v.fleverage) || 1,
+          useCallLeverage: !!v.useCallLeverage, useCallLevels: !!v.useCallLevels, stopLossPct: numOrNull(v.fstop), takeProfitPct: numOrNull(v.ftp),
+          sides: v.instrument === 'spot' ? ['long'] : ['long', 'short'].filter((x) => el.querySelector(`[name=fs_${x}]`)?.checked),
+          followCloses: !!v.followCloses, followUpdates: !!v.followUpdates, onOpposite: v.onOpposite, waitForEntry: !!v.waitForEntry,
+          maxChasePct: Number(v.maxChasePct), entryWaitHours: Number(v.entryWaitHours) || 24, maxOpenPositions: Number(v.maxOpenPositions) || 5
+        });
+        if (!(cfg.amount.value > 0)) throw new Error('How much per trade?');
+        if (!cfg.sides.length) throw new Error('Follow his longs, his shorts, or both');
+      } else {
         cfg.asset = v.asset.trim(); cfg.market = v.market || null; cfg.accountId = v.accountId || null;
         if (!cfg.asset) throw new Error('Which asset?');
         if (v.kind === 'close') Object.assign(cfg, { side: v.closeSide, fraction: Number(v.fraction) || 100 });

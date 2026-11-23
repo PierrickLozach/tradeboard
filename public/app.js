@@ -134,13 +134,17 @@ function renderPlays() {
       <div class="muted">${num(x.qty || x.initialQty)} at ${money(x.entry)}${x.status === 'open' && x.mark ? ` · now ${money(x.mark)}` : x.exitPrice ? ` → ${money(x.exitPrice)}` : ''}${x.stopLossPrice && x.status === 'open' ? ` · stop ${money(x.stopLossPrice)}` : ''}${x.closeReason ? ' · ' + esc(x.closeReason) : ''}</div>
       <div>${x.status === 'open' ? `<button class="btn small" data-act="close-pos" data-id="${x.id}">Close</button>` : `<span class="muted">${ago(x.closedAt)}</span>`}</div></div>`;
   };
+  const pend = p.pending || [];
   el.innerHTML = `
+    ${pend.length ? `<div class="section-title">Waiting for his entry</div>${pend.map((w) => `<div class="pos"><div><b>${esc(callLine(w.call))}</b></div><div><button class="btn small" data-act="cancel-pending" data-id="${w.id}">Cancel</button></div><div class="muted">until ${when(w.expiresAt)}${w.evidence?.url ? ` · <a href="${esc(w.evidence.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}</div></div>`).join('')}` : ''}
     ${open.length ? `<div class="section-title">Open positions</div>${open.map(posHtml).join('')}` : ''}
     ${closed.length ? `<div class="section-title">Closed · ${pnl >= 0 ? '+' : '−'}${money(Math.abs(pnl), 2)}</div>${closed.slice(0, 20).map(posHtml).join('')}` : ''}
     <div class="section-title">Activity</div>
-    ${p.plays.map((x) => `<div class="play ${x.type}"><div class="h"><span>${esc(label(x.type))}</span><span title="${esc(when(x.at))}">${ago(x.at)}</span></div><div class="t">${esc(x.title)}</div><div>${esc(x.text || '')}${x.evidence?.url ? ` <a href="${esc(x.evidence.url)}" target="_blank" rel="noopener noreferrer">source</a>` : ''}</div></div>`).join('') || '<div class="empty-note">Nothing yet. When the board is On, every signal match, trigger and order shows here.</div>'}`;
+    ${p.plays.map((x) => `<div class="play ${x.type}"><div class="h"><span>${esc(label(x.type))}</span><span title="${esc(when(x.at))}">${ago(x.at)}</span></div><div class="t">${esc(x.type === 'call' ? x.text : x.title)}</div>${x.type === 'call' ? '' : `<div>${esc(x.text || '')}</div>`}${x.evidence?.text && ['call', 'skipped', 'waiting'].includes(x.type) ? `<div class="post">“${esc(x.evidence.text.slice(0, 220))}”${x.evidence.url ? ` <a href="${esc(x.evidence.url)}" target="_blank" rel="noopener noreferrer">post</a>` : ''}</div>` : x.evidence?.url ? ` <a href="${esc(x.evidence.url)}" target="_blank" rel="noopener noreferrer">source</a>` : ''}</div>`).join('') || '<div class="empty-note">Nothing yet. When the board is On, every trade call, trigger and order shows here.</div>'}`;
 }
-const label = (t) => ({ signal: 'Signal matched', trigger: 'Trigger fired', order: 'Order', close: 'Position closed', error: 'Problem', blocked: 'Blocked', notify: 'Notification', board: 'Board' }[t] || t);
+const label = (t) => ({ signal: 'Signal matched', call: 'Trade call in a post', trigger: 'Trigger fired', order: 'Order', close: 'Position closed', update: 'Stop / targets moved', waiting: 'Waiting for his entry', skipped: 'Not followed', error: 'Problem', blocked: 'Blocked', notify: 'Notification', board: 'Board' }[t] || t);
+const fmtL = (v) => (v >= 1000 ? Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(+Number(v).toPrecision(6)));
+const callLine = (c) => [`${{ long: 'Long', short: 'Short', close: 'Close', update: 'Update' }[c.action]} ${c.asset}`, c.entry ? `${c.condition || 'at'} ${fmtL(c.entry)}` : '', c.stopLoss ? `stop ${fmtL(c.stopLoss)}` : '', c.takeProfits?.length ? `TP ${c.takeProfits.map(fmtL).join(' / ')}` : ''].filter(Boolean).join(' · ');
 
 // ------------------------------------------------------------------ nodes
 const nodeOf = (el) => S.board.nodes.find((n) => n.id === el.closest('.node')?.dataset.id);
@@ -219,6 +223,12 @@ document.addEventListener('click', async (e) => {
         view.render();
         break;
       }
+      case 'cancel-pending': {
+        await api('/api/pending/' + t.dataset.id, { method: 'DELETE' });
+        setBoard(await api('/api/boards/' + S.board.id));
+        if (S.tab === 'plays') loadPlays();
+        break;
+      }
       case 'close-pos': {
         if (!(await confirmBox('Close this position?', 'A market order closes it now.', 'Close position', true))) return;
         await api(`/api/positions/${t.dataset.id}/close`, { method: 'POST' });
@@ -284,9 +294,9 @@ function accountMenu(anchor) {
 }
 
 function showTest(r) {
-  const lines = r.report.signals.map((s) => `<div class="cond"><div class="ring ${s.value ? 'yes' : ''}"></div><div><b>${esc(s.title)}</b><br>${esc(s.error || s.detail || '')}${(s.checked || []).length ? `<div class="result">${s.checked.map((c) => `${c.match ? '✅' : '·'} “${esc(c.text.slice(0, 110))}”${c.reason ? ' — ' + esc(c.reason) : ''}`).join('<br>')}</div>` : ''}</div></div>`).join('');
+  const lines = r.report.signals.map((s) => `<div class="cond"><div class="ring ${s.value ? 'yes' : ''}"></div><div><b>${esc(s.title)}</b><br>${esc(s.error || (s.mode === 'calls' ? `His last ${(s.checked || []).length} posts, read as trade calls:` : s.detail) || '')}${(s.checked || []).length ? `<div class="result">${s.checked.map((c) => s.mode === 'calls' ? `${c.calls?.length ? '✅ <b>' + esc(c.calls.map(callLine).join(' + ')) + '</b>' : '· no call'} — “${esc(c.text.slice(0, 140))}”${c.reason ? ` <i>(${esc(c.reason)})</i>` : ''}` : `${c.match ? '✅' : '·'} “${esc(c.text.slice(0, 110))}”${c.reason ? ' — ' + esc(c.reason) : ''}`).join('<br>')}</div>` : ''}</div></div>`).join('');
   const trig = r.report.triggers.filter((t) => t.fire).length;
-  import('./js/ui.js').then(({ modal }) => modal({ title: 'Test run', wide: true, body: `${lines || '<p class="muted">No signal on this board.</p>'}<p class="muted">${trig ? `${trig} trigger(s) would fire now. Nothing was traded.` : 'No trigger would fire right now. Nothing was traded.'}</p>`, buttons: [{ label: 'OK', act: 'close', kind: 'primary' }] }));
+  import('./js/ui.js').then(({ modal }) => modal({ title: 'Test run', wide: true, body: `${lines || '<p class="muted">No signal on this board.</p>'}<p class="muted">${r.report.signals.some((x) => x.mode === 'calls') ? 'These are recent posts: they are never traded. Only posts made after the board is switched On are followed. Nothing was traded.' : trig ? `${trig} trigger(s) would fire now. Nothing was traded.` : 'No trigger would fire right now. Nothing was traded.'}</p>`, buttons: [{ label: 'OK', act: 'close', kind: 'primary' }] }));
 }
 
 function events() {
@@ -299,7 +309,7 @@ function events() {
     }
     if (ev.type === 'play' && ev.play.boardId === S.board?.id) {
       if (S.plays) { S.plays.plays.unshift(ev.play); if (S.tab === 'plays') { renderPlays(); if (['order', 'close'].includes(ev.play.type)) loadPlays(); } }
-      if (['order', 'close', 'blocked', 'error'].includes(ev.play.type)) toast(`${ev.play.title}: ${ev.play.text}`, ev.play.type === 'error' || ev.play.type === 'blocked');
+      if (['order', 'close', 'blocked', 'error', 'call'].includes(ev.play.type)) toast(`${ev.play.title}: ${ev.play.text}`, ev.play.type === 'error' || ev.play.type === 'blocked');
     }
   };
   setInterval(() => { view.refreshCharts(); }, 60000);

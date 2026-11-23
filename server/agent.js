@@ -2,6 +2,7 @@
 import { complete, parseJson } from './ai/index.js';
 import { applyGraph, boardForAI } from './board.js';
 import { CRYPTO, ALIASES, resolveAsset } from './market/index.js';
+import { describeCall } from './signals/calls.js';
 
 export const AGENT_SYSTEM = `You are the assistant of Tradeboard, an app where people describe a trade in plain words and you turn it into blocks on a board.
 
@@ -14,7 +15,12 @@ SIGNAL config (field "config"), one of:
 - {"kind":"indicator","asset":"SOL","indicator":"rsi","timeframe":"1h","period":14,"op":"below","value":30}
   indicator can be "rsi", "sma"/"ema" (price vs moving average, uses "period", op above/below/crosses_*), "sma_cross"/"ema_cross" (uses "fast","slow", op crosses_above = golden cross).
   timeframe: 1m 5m 15m 30m 1h 4h 1d
-- {"kind":"x","handle":"DrProfitCrypto","statement":"DrProfitCrypto recommends going long BTC"}  (a post on X; an AI reads each new post and checks that it says the statement)
+- TRADE CALLS from a person or channel (an AI reads every new post and extracts the trades he calls: coin, long/short/close/stop update, entry, stop, targets):
+  {"kind":"x","handle":"DrProfitCrypto","mode":"calls","everySeconds":30}
+  {"kind":"telegram","channel":"some_public_channel","mode":"calls"}   (public Telegram channel, t.me/<channel>)
+  {"kind":"rss","url":"https://…/feed","mode":"calls"} · {"kind":"webhook","mode":"calls"}
+  Options: "assets":["BTC","ETH"] (only these coins; omit = any coin he calls), "sides":["long","short","close","update"] (omit = all), "minConfidence":0.7, "includeReplies":false, "everySeconds" (X: 15-300, default 60; "the second he tweets" / "as soon as" → 30).
+- ONE STATEMENT in a post (yes/no): {"kind":"x","handle":"elonmusk","mode":"statement","statement":"Elon Musk says he is buying Dogecoin"}
 - {"kind":"news","query":"SEC bitcoin ETF","statement":"The SEC approves a spot Solana ETF"}  (Google News headlines)
 - {"kind":"rss","url":"https://…/feed","statement":"…"}  (any RSS/Atom feed: blogs, Substack, YouTube channel feeds, Reddit .rss)
 - {"kind":"webhook","statement":""}  (TradingView alert or any script POSTing to the board's URL; empty statement = any call fires)
@@ -31,18 +37,24 @@ ACTION config:
 - trade: {"kind":"trade","asset":"BTC","side":"long|short|buy|sell","amount":{"type":"usd|pct","value":1000},"leverage":5,"stopLossPct":5,"takeProfitPct":10,"takeProfitSteps":[{"pct":5,"sizePct":50},{"pct":10,"sizePct":50}],"trailingStopPct":null}
   "long"/"short" = leveraged position (futures/margin); "buy"/"sell" = spot, no leverage. amount "usd" = dollars of margin; "pct" = percent of the account's free balance. Leverage multiplies the position: $1000 at 5x = $5000 position.
   stopLossPct/takeProfitPct are price moves in percent from entry. Use takeProfitSteps OR takeProfitPct, not both. null = none.
+- follow (ONLY after a "calls" signal): trades whatever call the post contains, on the coin and in the direction HE says.
+  {"kind":"follow","amount":{"type":"usd","value":1000},"instrument":"futures|spot","leverage":5,"useCallLeverage":false,"useCallLevels":true,"stopLossPct":5,"takeProfitPct":null,"sides":["long","short"],"onOpposite":"flip|close|ignore","followCloses":true,"followUpdates":true,"waitForEntry":true,"entryWaitHours":24,"maxChasePct":2,"maxOpenPositions":5}
+  useCallLevels = use his stop and targets when he gives them (sanity-checked); stopLossPct/takeProfitPct are the fallback when he gives none. When he says "closing"/"TP hit" the position is closed; "move SL to entry" moves the stop. When his post gives an entry ("long if it breaks 62k", "buy at 58k") the trade waits for that price up to entryWaitHours; maxChasePct = do not enter more than this % past his entry. instrument "spot" = buys only, no leverage. onOpposite "flip" = a short call closes his long and opens the short.
 - close: {"kind":"close","asset":"BTC","side":"long|short|any","fraction":100}
 - notify: {"kind":"notify","url":"https://hooks.slack.com/…","message":"…"}  (Slack, Discord, Teams, ntfy or any webhook)
 - optional "accountId" to send to a specific trading account (else the board's account).
 
 Every node: {"id":"short-stable-id","type":"signal|trigger|action","title":"short human title","config":{…}}.
-Titles: signal = what is watched ("DrProfitCrypto recommends going long BTC", "BTC drops 5% in 24h"); trigger = leave "" (the app writes it); action = "Long BTC", "Buy $100 of ETH".
+Titles: signal = what is watched ("Trade calls from @DrProfitCrypto", "BTC drops 5% in 24h"); trigger = leave "" (the app writes it); action = "Long BTC", "Buy $100 of ETH", "Follow his calls at 5×".
 
 How to work:
-- Ask ONE short question when something essential is missing (most often: how much money, or which asset/direction). Do not build until you know the amount, unless the user said to pick defaults.
-- A text signal watches ONE specific statement. When the user wants "follow whatever he recommends", explain that each rule watches one statement and ask which coins and which directions (one rule per direction), or build long+short rules for the coin they named.
+- Ask ONE short question when something essential is missing — usually only the amount per trade ("How much per trade?"). While the amount is unknown, return "board": null and only ask; never build with a made-up amount, unless the user said to pick defaults.
+- "Follow his recommendations / calls / signals / trades", "copy what he tweets", "trade what he posts": build ONE "calls" signal on his account → ONE trigger {"mode":"every"} → ONE "follow" action. Do NOT ask which coin or direction: the coin and direction come from each post. Only restrict "assets" when the user names coins. "Futures" → instrument futures; "spot"/"buy" → instrument spot. Use the leverage the user gives (else 1, or ask); set useCallLeverage true only when the user says to use his leverage.
+- Use mode "statement" only for one specific event ("when Elon says he is buying DOGE").
 - With leverage above 2x and no stop loss, add a sensible default stop (5%) and say so, with what it means in money: stop% × leverage = loss on the margin.
 - Never invent prices: use the current prices given below when choosing levels.
+- Never write about data sources, API keys or X access: the app adds that note itself when needed.
+- When you only ask a question, do not say the board is built or "Done".
 - When you change the board, return the COMPLETE new graph (all nodes and edges), keeping ids of blocks that stay. Keep the board name short (e.g. "DrProfitCrypto BTC long/short 5x").
 - Do not turn the board on unless the user asks; when they ask, set "status":"on" (or "off" to stop it).
 - Plain, direct English (or the user's language). No markdown headings. Short paragraphs.
@@ -72,6 +84,7 @@ export async function chat({ engine, board, text, provider }) {
   const accounts = [{ id: 'paper', name: 'Paper trading', platform: 'paper' }, ...engine.db.accounts.map((a) => ({ id: a.id, name: a.name, platform: a.platform === 'ccxt' ? a.config.exchange : a.platform }))];
   const context = `Now: ${new Date().toISOString()}
 Board account: ${board.accountId || 'paper'}. Accounts: ${JSON.stringify(accounts)}
+Max leverage allowed: ${engine.settings.maxLeverage}×.
 Current prices: ${prices.join('; ') || 'none asked'}
 Current board: ${boardForAI(board)}`;
   const history = board.chat.slice(-16).map((m) => ({ role: m.role, content: m.role === 'assistant' ? m.text + (m.rules?.length ? '\n[rules shown: ' + m.rules.map((r) => r.title).join(' | ') + ']' : '') : m.text }));
@@ -99,6 +112,10 @@ Current board: ${boardForAI(board)}`;
     }
   }
   if (out.status === 'on' || out.status === 'off') result.status = out.status;
+  const xs = engine.xSource();
+  if (result.changed && board.nodes.some((n) => n.type === 'signal' && n.config.kind === 'x') && !xs.bearerToken && !xs.twitterapiKey && !xs.rssTemplate) {
+    result.reply += '\n\nTo read his posts, the board needs an X source: Settings → Data sources (X API bearer token, or a twitterapi.io key).';
+  }
   return result;
 }
 
@@ -113,7 +130,12 @@ export function describeTest(report) {
   const live = report.signals.filter((s) => !s.error && !s.checked);
   
   for (const s of live) lines.push(`“${s.title}”: ${s.value ? 'true right now' : 'not yet'} (${s.detail}).`);
-  for (const s of text) {
+  for (const s of text.filter((x) => x.mode === 'calls')) {
+    const withCalls = s.checked.filter((c) => c.calls?.length);
+    if (!s.checked.length) { lines.push(`“${s.title}”: no posts found to test yet.`); continue; }
+    lines.push(`“${s.title}”: I read his last ${s.checked.length} posts. ${withCalls.length ? `${withCalls.length} hold a trade call: ${withCalls.slice(0, 3).map((c) => `${c.calls.map(describeCall).join(' + ')} (“${c.text.slice(0, 80).replace(/\s+/g, ' ')}…”)`).join('; ')}.` : 'None of them is a trade call.'} These old posts never trade; only new posts will, once the board is On.`);
+  }
+  for (const s of text.filter((x) => x.mode !== 'calls')) {
     const hit = s.checked.find((c) => c.match);
     if (hit) lines.push(`“${s.title}”: a recent item already matches (“${hit.text.slice(0, 120)}”). Old items never fire a trade; only new ones do.`);
     else if (s.checked.length) lines.push(`“${s.title}”: none of the ${s.checked.length} latest items match, so nothing would trade right now.`);

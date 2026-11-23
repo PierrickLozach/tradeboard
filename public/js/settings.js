@@ -103,6 +103,12 @@ function accountsTab(body, S, again) {
     if (t.dataset.reset != null && await confirmBox('Reset paper trading?', 'Paper positions are closed and the balance goes back to $10,000.', 'Reset')) { await api('/api/accounts/paper/reset', { method: 'POST', body: { balance: 10000 } }); again(); }
   };
 }
+const EX_HELP = {
+  blofin: '<b>BloFin:</b> blofin.com → Account → API Management → Create API key. Tick <b>Trade</b> only (never Transfer or Withdraw), note the <b>passphrase</b> you choose, and add this computer’s IP if you restrict IPs. BloFin is futures only (USDT perpetuals): “Buy” actions become 1× longs. Keep the account in one-way position mode. Demo trading: create the key in BloFin’s Demo Trading mode and tick “Use the exchange testnet” (orders then go to demo-trading-openapi.blofin.com).',
+  okx: '<b>OKX:</b> the passphrase is the one set when creating the API key. Trade permission only.',
+  bitget: '<b>Bitget:</b> the passphrase is the one set when creating the API key. Trade permission only.',
+  hyperliquid: '<b>Hyperliquid:</b> wallet address = your main address; private key = an <b>API wallet</b> key made at app.hyperliquid.xyz/API, never your main wallet key.'
+};
 const isTest = (a) => a.config?.sandbox === true || (a.platform === 'alpaca' && a.config?.paper !== false) || (a.platform === 'oanda' && a.config?.practice !== false) || (a.platform === 'ibkr' && /^DU/.test(a.config?.accountId || ''));
 const platformLabel = (S, a) => (a.platform === 'ccxt' ? S.meta.exchanges.find((x) => x.id === a.config.exchange)?.name || a.config.exchange : S.meta.platforms.find((p) => p.platform === a.platform)?.label.split(' (')[0]);
 
@@ -124,7 +130,7 @@ function accountForm(S, a, done) {
     const creds = () => {
       const e = ex.find((x) => x.id === exSel.value);
       const labels = { apiKey: 'API key', secret: 'API secret', password: 'Passphrase', uid: 'User ID', walletAddress: 'Wallet address', privateKey: 'Private key (API wallet key, never your main wallet)', login: 'Login', twofa: '2FA secret', token: 'Token' };
-      m.querySelector('#excreds').innerHTML = (e?.credentials?.length ? e.credentials : ['apiKey', 'secret']).map((k) => field({ name: k, label: labels[k] || k, secret: true }, '', { secretSet: a?.secrets?.[k] })).join('') + (e && !e.sandbox ? '<span class="hint">This exchange has no testnet in ccxt: “Use the exchange testnet” is ignored.</span>' : '') + (e && !e.futures ? '<span class="hint">No futures on this exchange through ccxt: only Buy/Sell (spot) actions work.</span>' : '');
+      m.querySelector('#excreds').innerHTML = (e?.credentials?.length ? e.credentials : ['apiKey', 'secret']).map((k) => field({ name: k, label: labels[k] || k, secret: true }, '', { secretSet: a?.secrets?.[k] })).join('') + (e && !e.sandbox ? '<span class="hint">This exchange has no testnet in ccxt: “Use the exchange testnet” is ignored.</span>' : '') + (e && !e.futures ? '<span class="hint">No futures on this exchange through ccxt: only Buy/Sell (spot) actions work.</span>' : '') + (EX_HELP[e?.id] ? `<div class="callout blue">${EX_HELP[e.id]}</div>` : '');
     };
     if (exSel) { exSel.addEventListener('change', creds); creds(); }
     wireShowIf(m.querySelector('#afields'));
@@ -150,18 +156,43 @@ function accountForm(S, a, done) {
 function dataTab(body, S, refresh) {
   const s = S.state.settings;
   const ex = S.meta.exchanges.filter((x) => x.popular);
+  const conf = { xapi: !!s.xBearerToken, twitterapiio: !!s.twitterapiKey, rss: !!s.xRssTemplate };
   body.innerHTML = `
-    <label class="field"><span>X (Twitter) API bearer token</span><input name="xBearerToken" type="password" autocomplete="new-password" placeholder="${esc(s.xBearerToken ? s.xBearerToken + ' (saved — leave empty to keep)' : 'AAAAAAAAAAAAAAAAAAAAA…')}"><span class="hint">From developer.x.com → your app → Keys and tokens → Bearer token. Needed for “Post on X” signals. The free tier only allows a few reads a month, so the Basic tier is advised for live use.</span></label>
-    <label class="field"><span>Or an RSS bridge for X</span><input name="xRssTemplate" value="${esc(s.xRssTemplate || '')}" placeholder="https://rsshub.example.com/twitter/user/{handle}"><span class="hint">Used when no token is set. {handle} is replaced by the account name. Public Nitter instances are mostly gone; a self-hosted RSSHub works.</span></label>
+    <div class="${conf.xapi || conf.twitterapiio || conf.rss ? 'callout blue' : 'callout'}">${conf.xapi || conf.twitterapiio || conf.rss ? 'X is connected: boards can read posts.' : '<b>X is not connected yet.</b> Boards that follow an X account need one of the sources below. X closed its free access; the two APIs below are pay-per-use and cheap. Public Telegram channels need nothing.'}</div>
+    <label class="field"><span>Read X with</span><select name="xSource">
+      <option value="">The first one set up below</option>
+      <option value="xapi" ${s.xSource === 'xapi' ? 'selected' : ''}>X API (official)${conf.xapi ? ' ✓' : ''}</option>
+      <option value="twitterapiio" ${s.xSource === 'twitterapiio' ? 'selected' : ''}>twitterapi.io${conf.twitterapiio ? ' ✓' : ''}</option>
+      <option value="rss" ${s.xSource === 'rss' ? 'selected' : ''}>RSS bridge${conf.rss ? ' ✓' : ''}</option>
+    </select></label>
+    <label class="field"><span>X API bearer token (official)</span><input name="xBearerToken" type="password" autocomplete="new-password" placeholder="${esc(s.xBearerToken ? s.xBearerToken + ' (saved — leave empty to keep)' : 'AAAAAAAAAAAAAAAAAAAAA…')}"><span class="hint">console.x.com → your app → Keys and tokens → Bearer token. Pay per use: $0.005 per post read; Tradeboard only asks for posts newer than the last one, so a quiet account costs almost nothing.</span></label>
+    <label class="field"><span>twitterapi.io API key</span><input name="twitterapiKey" type="password" autocomplete="new-password" placeholder="${esc(s.twitterapiKey ? s.twitterapiKey + ' (saved — leave empty to keep)' : 'your twitterapi.io key')}"><span class="hint">twitterapi.io → Dashboard. $0.15 per 1,000 posts, at least $0.00015 per check: checking one account every 60 s ≈ $6.5/month, every 30 s ≈ $13/month. New accounts get $1 free.</span></label>
+    <label class="field"><span>RSS bridge you host (optional)</span><input name="xRssTemplate" value="${esc(s.xRssTemplate || '')}" placeholder="https://rsshub.example.com/twitter/user/{handle}"><span class="hint">{handle} is replaced by the account name. Public Nitter instances are gone; a self-hosted RSSHub needs an X account cookie of its own.</span></label>
+    <div class="copy"><input name="testHandle" value="DrProfitCrypto" aria-label="X account to test"><button class="btn" data-testx>Save and test X</button></div>
+    <div id="xtest" class="result"></div>
     <label class="field"><span>Crypto prices from</span><select name="marketExchange">${ex.map((x) => `<option value="${x.id}" ${x.id === s.marketExchange ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select><span class="hint">Public data, no key. Falls back to OKX, Kraken, Coinbase if unreachable. Stocks, forex, indices and commodities come from Yahoo Finance.</span></label>
     <div><button class="btn primary" data-save>Save</button></div>`;
-  body.onclick = async (e) => {
-    if (!e.target.closest('[data-save]')) return;
+  const save = async () => {
     const v = formValues(body);
+    delete v.testHandle;
     if (!v.xBearerToken) delete v.xBearerToken;
+    if (!v.twitterapiKey) delete v.twitterapiKey;
     await api('/api/settings', { method: 'PATCH', body: v });
     await refresh();
-    toast('Saved');
+  };
+  body.onclick = async (e) => {
+    if (e.target.closest('[data-save]')) { await save(); toast('Saved'); dataTab(body, S, refresh); }
+    const t = e.target.closest('[data-testx]');
+    if (t) {
+      t.disabled = true; t.textContent = 'Testing…';
+      const out = body.querySelector('#xtest');
+      try {
+        await save();
+        const r = await api('/api/sources/test', { method: 'POST', body: { kind: 'x', handle: body.querySelector('[name=testHandle]').value.replace('@', '') } });
+        out.textContent = `Works: ${r.count} recent posts in ${r.ms} ms${r.latest ? ` — latest: “${r.latest.text.slice(0, 120)}”` : ''}`;
+      } catch (err) { out.textContent = err.message; }
+      t.disabled = false; t.textContent = 'Save and test X';
+    }
   };
 }
 
