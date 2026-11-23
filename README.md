@@ -74,6 +74,34 @@ Public **Telegram channels** (`t.me/<name>`) are read with no key.
 - **twitterapi.io**: each check costs 15 credits ($0.00015) per post returned, with a minimum of 15 credits even when nothing is new. That gives 43,200 checks × $0.00015 = **$6.48 a month**, whatever he posts. The minimum already covers one post, so posts only add cost when two land in the same check. Several accounts on one signal share one search, so one minimum per check for all of them.
 - The break-even is about 43 posts a day. Under that, the X API is cheaper; above it, twitterapi.io is. Replies to his own threads count as posts.
 
+## Backtesting
+
+**Backtest** (next to *Test run*), or ask in the chat ("backtest this over the last 30 days"), replays a board over a past period:
+
+1. **What the board would have seen.** Past posts from X (official API with `start_time`/`end_time`, or twitterapi.io search), Telegram (paged back), news (Google News `after:`/`before:`) and RSS. Also SEC earnings filings and call transcripts with their real publication times, Polymarket and Kalshi odds history, and exchange candles (Binance, then OKX, Bybit, Kraken; Yahoo, Nasdaq, CBOE or ECB for the rest).
+2. **The AI reads every post once,** with the same prompt as live, 4 at a time.
+3. **The live engine runs on a simulated clock,** with the same signals, triggers, follow logic, entry waits, flips and stop moves, on paper money:
+   - **Candles:** 1-minute for up to 2½ days, 5-minute up to 15 days, 15-minute up to 2 months, hourly beyond.
+   - **Orders after a post:** placed at the post time plus the reaction delay (60 s by default), at that minute's price from the exchange. Never a later price.
+   - **Stops, targets and liquidation:** checked on every candle's high and low. Filled at their level, or at the open when the price gapped through.
+   - **Fees:** 0.05% per order.
+4. **The result:**
+   - a verdict ("Profitable / Lost money", with a warning under 10 trades) and the return compared with buy & hold of the main asset;
+   - win rate, average win and loss, profit factor, worst drawdown, liquidations;
+   - the equity curve against buy & hold;
+   - every trade with the post behind it;
+   - the calls the AI found, the ones not followed and why, and how it was computed.
+
+**Costs:** posts read from X are cached in `data/cache/history`, so running the same days again is free. The X API costs $0.005 per post (DrProfitCrypto: 33 posts over 30 days ≈ $0.17). The AI reads each post once.
+
+**Limits:**
+- Options have no free price history, so option actions are skipped.
+- Webhooks have no history.
+- Instagram only shows its 12 latest posts.
+- An outlet's own RSS feed only keeps recent items; Google News fills the rest.
+- No slippage or funding fees beyond the 0.05%.
+- Posts deleted since are missing.
+
 ## AI providers
 
 The chat builds and edits boards; text signals use the AI to read each new post or headline ("does this say *X recommends going long BTC*?"). You can use one model for the chat and a smaller, cheaper one for reading posts.
@@ -182,9 +210,9 @@ Put HTTPS in front of it (Cloudflare Tunnel, Caddy…). Sign-in attempts are thr
 ## Tests
 
 ```sh
-npm test                     # 89 unit/integration tests (AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
+npm test                     # 96 unit/integration tests (AI adapters, SigV4 vectors, engine, triggers and schedules, trade calls, earnings, news, odds, options, close all, price fallbacks, X/Telegram/Instagram sources, brokers incl. BloFin, API, security)
 npm run test:browser:setup   # once: Playwright + Chromium in test/browser
-npm run test:browser         # 20-step end-to-end test of the interface (every picker tab, chat → follow board, a post → paper trade → his close)
+npm run test:browser         # 21-step end-to-end test (incl. a backtest from the button and from the chat) of the interface (every picker tab, chat → follow board, a post → paper trade → his close)
 ```
 
 ## Layout
@@ -199,6 +227,7 @@ server/
   ai/             one call for every provider, SigV4 signer
   brokers/        paper, ccxt, Alpaca, OANDA, IBKR
   market/         prices and candles: sources.js tries Yahoo, Nasdaq, CBOE, exchange perpetuals and ECB rates in turn; RSI/SMA/EMA
+  backtest/       index.js = replay on a simulated clock; history.js = past posts, candles, odds (cached)
   catalog.js      what the pickers list: assets with prices, earnings calendar, SEC filings, call transcripts, Polymarket/Kalshi, option chains, logos
   signals/        price, move, indicator, X, Telegram, Instagram, RSS, news outlets, earnings, earnings call, odds, webhook, time
                   calls.js = trade-call reader; sources.js = X/Telegram/feeds; more.js = reports, outlets, Instagram, odds

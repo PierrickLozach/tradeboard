@@ -4,6 +4,7 @@ import { BoardView } from './js/canvas.js';
 import { editSignal, editTrigger, editAction } from './js/editors.js';
 import { openSettings } from './js/settings.js';
 import { signalPicker, triggerPicker, actionPicker, closePicker } from './js/pickers.js';
+import { openBacktest, onBacktestEvent } from './js/backtest.js';
 
 const S = { meta: null, state: null, board: null, tab: 'chat', sending: false, plays: null, ranges: {} };
 const ctx = { get accounts() { return S.state?.accounts || []; }, get maxLeverage() { return S.state?.settings?.maxLeverage || 20; }, ranges: S.ranges };
@@ -88,7 +89,7 @@ function renderChat() {
     c.innerHTML = `<div class="msg assistant">Tell me the trade you want, in plain words. I turn it into blocks on the board: what to watch, when to fire, what to do.\n\nThe board starts Off and on ${esc((S.state.accounts.find((a) => a.id === b.accountId) || {}).name || 'Paper trading')}. Switch it On when the blocks look right.</div>`;
     return;
   }
-  c.innerHTML = b.chat.map((m) => (m.role === 'user' ? `<div class="msg user">${esc(m.text)}</div>` : `${(m.rules || []).map((r) => `<div class="rule"><div>${esc(r.title)}</div>${r.detail ? `<div class="d">${esc(r.detail)}</div>` : ''}</div>`).join('')}<div class="msg assistant${m.error ? ' error' : ''}">${esc(m.text)}</div>`)).join('') + (S.sending ? '<div class="msg assistant thinking">Thinking</div>' : '');
+  c.innerHTML = b.chat.map((m) => (m.role === 'user' ? `<div class="msg user">${esc(m.text)}</div>` : `${(m.rules || []).map((r) => `<div class="rule"><div>${esc(r.title)}</div>${r.detail ? `<div class="d">${esc(r.detail)}</div>` : ''}</div>`).join('')}<div class="msg assistant${m.error ? ' error' : ''}">${esc(m.text)}${m.backtestId ? `<div><button class="btn small bt-open" data-act="open-backtest" data-id="${esc(m.backtestId)}">See the backtest</button></div>` : ''}</div>`)).join('') + (S.sending ? '<div class="msg assistant thinking">Thinking</div>' : '');
   c.scrollTop = c.scrollHeight;
 }
 
@@ -222,6 +223,11 @@ document.addEventListener('click', async (e) => {
         try { const r = await api(`/api/boards/${S.board.id}/test`, { method: 'POST' }); showTest(r); } finally { t.disabled = false; t.textContent = 'Test run'; }
         break;
       }
+      case 'backtest':
+        if (!S.board.nodes.some((n) => n.type === 'action')) { toast('Add an action first: a backtest replays what the board would have done', true); break; }
+        openBacktest(S.board, S);
+        break;
+      case 'open-backtest': openBacktest(S.board, S, t.dataset.id); break;
       case 'zoom-in': view.zoom(1.2); break;
       case 'zoom-out': view.zoom(1 / 1.2); break;
       case 'zoom-fit': view.fit(); break;
@@ -340,6 +346,7 @@ function events() {
       if (S.sending) { S.board.nodes = ev.board.nodes; S.board.positions = ev.board.positions; view.setBoard(S.board); }
       else setBoard({ ...ev.board, chat: ev.board.chat });
     }
+    if (ev.type === 'backtest') onBacktestEvent(ev.job);
     if (ev.type === 'play' && ev.play.boardId === S.board?.id) {
       if (S.plays) { S.plays.plays.unshift(ev.play); if (S.tab === 'plays') { renderPlays(); if (['order', 'close'].includes(ev.play.type)) loadPlays(); } }
       if (['order', 'close', 'blocked', 'error', 'call'].includes(ev.play.type)) toast(`${ev.play.title}: ${ev.play.text}`, ev.play.type === 'error' || ev.play.type === 'blocked');

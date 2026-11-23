@@ -127,7 +127,8 @@ async function textSignal(node, ctx, { test, now }) {
   if (!test && c.kind !== 'webhook' && st.nextCheck && now < st.nextCheck) return { value: false, event: false, detail: st.detail || 'Waiting for the next check', skipped: true };
   st.nextCheck = now + every;
   let items;
-  if (c.kind === 'webhook') { items = test ? (st.recentHooks || []) : (st.inbox || []).splice(0); if (!test) { st.inbox = []; st.recentHooks = [...items, ...(st.recentHooks || [])].slice(0, 5); } }
+  if (ctx.history) items = ctx.history(node, now); // a backtest: the posts published up to the simulated time
+  else if (c.kind === 'webhook') { items = test ? (st.recentHooks || []) : (st.inbox || []).splice(0); if (!test) { st.inbox = []; st.recentHooks = [...items, ...(st.recentHooks || [])].slice(0, 5); } }
   else items = await fetchItems(c, test ? { ...structuredClone(st), sinceId: null, sinceTime: null } : st, ctx);
   st.lastFetch = now;
   st.seen ||= [];

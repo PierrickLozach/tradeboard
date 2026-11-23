@@ -69,8 +69,10 @@ How to work:
 - Do not turn the board on unless the user asks; when they ask, set "status":"on" (or "off" to stop it).
 - Plain, direct English (or the user's language). No markdown headings. Short paragraphs.
 
+BACKTEST: when the user asks to backtest, to test the strategy on past data, or how it would have done over the last N days/weeks/months, set "backtest":{"days":N} (default 30, max 365; "startBalance" optional). The app replays the board over that period with the real past posts and exchange prices, on paper money, and posts the result in the chat. You can build or change the board and ask for a backtest in the same answer. Do not invent results: say it is running.
+
 Answer with ONE JSON object only:
-{"reply":"what you tell the user","rules":[{"title":"When … , …","detail":"$1000 at 5x."}],"board":null or {"name":"…","nodes":[…],"edges":[{"from":"id","to":"id"}]},"status":null or "on" or "off"}
+{"reply":"what you tell the user","rules":[{"title":"When … , …","detail":"$1000 at 5x."}],"board":null or {"name":"…","nodes":[…],"edges":[{"from":"id","to":"id"}]},"status":null or "on" or "off","backtest":null or {"days":30}}
 "rules" = one plain-English line per trigger of the new board (only when "board" is not null), detail = amounts and risk in a few words.`;
 
 function mentionedAssets(text, board) {
@@ -136,6 +138,7 @@ Current board: ${boardForAI(board)}`;
     }
   }
   if (out.status === 'on' || out.status === 'off') result.status = out.status;
+  if (out.backtest && typeof out.backtest === 'object') result.backtest = { days: Number(out.backtest.days) || 30, startBalance: Number(out.backtest.startBalance) || undefined };
   const xs = engine.xSource();
   if (result.changed && board.nodes.some((n) => n.type === 'signal' && n.config.kind === 'x') && !xs.bearerToken && !xs.twitterapiKey && !xs.rssTemplate) {
     result.reply += '\n\nTo read his posts, the board needs an X source: Settings → Data sources (X API bearer token, or a twitterapi.io key).';

@@ -1,0 +1,154 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Store, SecretBox } from '../server/store.js';
+import { Engine } from '../server/engine.js';
+import { applyGraph, newBoard } from '../server/board.js';
+import { cleanCalls } from '../server/signals/calls.js';
+import { runBacktest, HistoricalMarket, baseTimeframe } from '../server/backtest/index.js';
+
+const H = 36e5;
+const T0 = Date.UTC(2026, 9, 1); // 1 Oct 2026, a fixed past window
+// synthetic 1h candles: a price path given as [hour, open, high, low, close]
+function series(path, tf = '1h') {
+  return path.map(([h, o, hi, lo, c]) => ({ t: T0 + h * H, o, h: hi, l: lo, c, v: 1 }));
+}
+function flat(n, px) { return Array.from({ length: n }, (_, i) => [i, px, px, px, px]); }
+
+function mainEngine() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-bt-'));
+  const store = new Store(dir);
+  const e = new Engine({ store, box: new SecretBox(dir), market: {}, catalog: {} });
+  e.xSource = () => ({});
+  return { e, dir };
+}
+const loaderFrom = (bySymbol) => async (asset, from, to, tf) => ({ candles: bySymbol[asset.symbol] || [], source: 'test', tf: '1h' });
+
+function boardOf(graph) { const b = newBoard('bt'); applyGraph(b, graph); return b; }
+
+test('price strategy: buys the dip, stop fills at the stop level on the low wick, no look-ahead', async () => {
+  const { e, dir } = mainEngine();
+  // 20 days span → 15m base tf asked, our loader answers 1h candles
+  const path0 = flat(480, 100);
+  path0[100] = [100, 100, 100, 94, 95];     // closes below 96 → the signal is true at 101:00
+  path0[101] = [101, 95, 96, 95, 95.5];
+  path0[120] = [120, 95.5, 96, 89, 92];      // low 89 < stop 90.25 (−5% of 95)
+  for (let i = 121; i < 480; i++) path0[i] = [i, 92, 92, 92, 92];
+  const board = boardOf({ nodes: [{ id: 's', type: 'signal', config: { kind: 'price', asset: 'BTC', op: 'below', value: 96 } }, { id: 't', type: 'trigger', config: { when: 'anytime', mode: 'once' } }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'long', leverage: 2, amount: { type: 'usd', value: 1000 }, stopLossPct: 5 } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+  const r = await runBacktest({ board, from: T0, to: T0 + 20 * 864e5, main: e, cacheDir: dir, loader: loaderFrom({ BTC: series(path0) }) });
+  assert.equal(r.trades.length, 1);
+  const t = r.trades[0];
+  assert.equal(t.entry, 95, 'entered at the close of the candle that broke below 96, not before');
+  assert.equal(t.reason, 'Stop loss');
+  assert.ok(Math.abs(t.exit - 90.25) < 1e-9, 'filled at the stop level, not at the candle close');
+  // loss: 2x on $1000 → qty 2000/95; (90.25 − 95) × qty − fees
+  const qty = 2000 / 95;
+  assert.ok(Math.abs(t.pnl - ((90.25 - 95) * qty - 2000 * 0.0005 - 90.25 * qty * 0.0005)) < 0.02, `pnl ${t.pnl}`);
+  assert.ok(Math.abs(r.summary.pnl - t.pnl) < 0.05, 'equity change = the trade');
+  assert.equal(r.summary.verdict.tone, 'bad');
+  assert.equal(r.summary.benchmark.asset, 'BTC');
+  assert.equal(r.summary.benchmark.returnPct, -8, 'BTC 100 → 92');
+});
+
+test('a gap through the stop fills at the open (worse than the stop), and liquidation happens on the wick at high leverage', async () => {
+  const { e, dir } = mainEngine();
+  const p = flat(100, 100);
+  p[2] = [2, 100, 100, 100, 100];
+  p[10] = [10, 80, 81, 79, 80]; // opens 20% lower
+  for (let i = 11; i < 100; i++) p[i] = [i, 80, 80, 80, 80];
+  const board = boardOf({ nodes: [{ id: 't', type: 'trigger', config: { when: 'anytime' } }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'long', leverage: 1, amount: { type: 'usd', value: 500 }, stopLossPct: 5 } }], edges: [{ from: 't', to: 'a' }] });
+  const r = await runBacktest({ board, from: T0, to: T0 + 99 * H, main: e, cacheDir: dir, loader: loaderFrom({ BTC: series(p) }) });
+  assert.equal(r.trades[0].exit, 80, 'gap: filled at the open');
+  const b2 = boardOf({ nodes: [{ id: 't', type: 'trigger', config: { when: 'anytime' } }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'long', leverage: 10, amount: { type: 'usd', value: 500 } } }], edges: [{ from: 't', to: 'a' }] });
+  const q = flat(100, 100); q[5] = [5, 100, 100, 89, 99]; // a 11% wick down, back up
+  const r2 = await runBacktest({ board: b2, from: T0, to: T0 + 99 * H, main: e, cacheDir: dir, loader: loaderFrom({ BTC: series(q) }) });
+  assert.equal(r2.trades[0].reason, 'Liquidated');
+  assert.equal(r2.summary.liquidations, 1);
+});
+
+test('follow his calls: posts replayed at their time + reaction delay, AI read once, his targets used, his close followed', async () => {
+  const { e, dir } = mainEngine();
+  const p = flat(240, 100);
+  for (let i = 30; i < 60; i++) p[i] = [i, 100 + (i - 30), 101 + (i - 30), 100 + (i - 30), 101 + (i - 30)];
+  for (let i = 60; i < 240; i++) p[i] = [i, 130, 130, 130, 130];
+  const posts = [
+    { id: 'p1', text: 'GM, nice weekend', at: T0 + 10 * H + 600000 },
+    { id: 'p2', text: 'Long BTC here, target 120', at: T0 + 30 * H + 1200000 }, // 30:20
+    { id: 'p3', text: 'Closing my BTC long', at: T0 + 70 * H }
+  ];
+  const reads = [];
+  const cache = new Map();
+  e.extract = async (item, cfg) => { if (cache.has(item.id)) return cache.get(item.id); reads.push(item.id); const v = { calls: cleanCalls({ calls: /Long BTC/.test(item.text) ? [{ asset: 'BTC', action: 'long', takeProfits: [140], confidence: 0.9 }] : /Closing/.test(item.text) ? [{ asset: 'BTC', action: 'close', closePct: 100, confidence: 0.9 }] : [] }, cfg) }; cache.set(item.id, v); return v; };
+  const board = boardOf({ nodes: [{ id: 's', type: 'signal', config: { kind: 'x', handle: 'trader', mode: 'calls' } }, { id: 't', type: 'trigger', config: { when: 'anytime', mode: 'every' } }, { id: 'a', type: 'action', config: { kind: 'follow', amount: { type: 'usd', value: 1000 }, leverage: 3, stopLossPct: 10 } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+  const r = await runBacktest({ board, from: T0, to: T0 + 200 * H, main: e, cacheDir: dir, latencySeconds: 60, loader: loaderFrom({ BTC: series(p) }), postsLoader: async () => ({ items: posts, notes: [], cost: 0.015, fetched: 3 }) });
+  assert.deepEqual(reads.sort(), ['p1', 'p2', 'p3'], 'each post read by the AI once (the replay answers from the cache)');
+  assert.equal(r.trades.length, 1);
+  const t = r.trades[0];
+  assert.equal(t.openedAt, T0 + 30 * H + 1260000, 'post time + 60 s');
+  assert.equal(t.entry, 100, 'price known at 30:21 = the open of the 30:00 candle (the previous close), never a later price');
+  assert.equal(t.reason, 'He closed (Close BTC)');
+  assert.equal(t.exit, 130);
+  assert.match(t.post.text, /Long BTC here/);
+  assert.equal(r.summary.postsRead, 3);
+  assert.equal(r.summary.calls, 2);
+  assert.ok(r.notes.some((n) => /3 newly read \(≈ \$0\.0[12] of X/.test(n)), r.notes.join(" / "));
+});
+
+test('a weekly schedule (DCA) replays every Monday; notifications are not sent; options are skipped with a note', async () => {
+  const { e, dir } = mainEngine();
+  const days = 28;
+  const p = Array.from({ length: days * 24 }, (_, i) => [i, 100 + i / 24, 100 + i / 24, 100 + i / 24, 100 + i / 24]);
+  let sent = 0;
+  const realFetch = global.fetch;
+  global.fetch = async () => { sent++; return new Response('{}'); };
+  try {
+    const board = boardOf({ nodes: [
+      { id: 't', type: 'trigger', config: { when: 'schedule', schedule: { freq: 'weekly', weekday: 1, time: '09:00' } } },
+      { id: 'a', type: 'action', config: { kind: 'trade', asset: 'ETH', side: 'buy', amount: { type: 'usd', value: 100 } } },
+      { id: 'n', type: 'action', config: { kind: 'notify', url: 'https://hooks.example/x', message: 'bought' } },
+      { id: 'o', type: 'action', config: { kind: 'option', asset: 'SPY', right: 'call', amount: { type: 'usd', value: 500 } } }
+    ], edges: [{ from: 't', to: 'a' }, { from: 't', to: 'n' }, { from: 't', to: 'o' }] });
+    const r = await runBacktest({ board, from: T0, to: T0 + days * 864e5, main: e, cacheDir: dir, loader: loaderFrom({ ETH: series(p) }) });
+    const mondays = Array.from({ length: days }, (_, d) => new Date(T0 + d * 864e5)).filter((d) => d.getDay() === 1).length;
+    assert.ok(Math.abs(r.trades.length - mondays) <= 1, `${r.trades.length} buys for ${mondays} Mondays`);
+    assert.ok(r.trades.every((t) => t.margin === 100 && t.leverage === 1));
+    assert.equal(sent, 0, 'no notification left the computer');
+    assert.ok(r.notes.some((n) => /Option actions are skipped/.test(n)));
+    assert.ok(r.skipped.some((s) => /Options cannot be backtested/.test(s.text)));
+  } finally { global.fetch = realFetch; }
+});
+
+test('prediction-market odds signal replays the odds history', async () => {
+  const { e, dir } = mainEngine();
+  const board = boardOf({ nodes: [{ id: 's', type: 'signal', config: { kind: 'odds', venue: 'polymarket', marketId: '1', question: 'Fed cut?', outcome: 'Yes', op: 'crosses_above', pct: 60 } }, { id: 't', type: 'trigger', config: { when: 'anytime' } }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'buy', amount: { type: 'usd', value: 100 } } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+  const odds = [{ t: T0, p: 0.4 }, { t: T0 + 20 * H, p: 0.55 }, { t: T0 + 40 * H, p: 0.65 }, { t: T0 + 60 * H, p: 0.7 }];
+  const r = await runBacktest({ board, from: T0, to: T0 + 80 * H, main: e, cacheDir: dir, loader: loaderFrom({ BTC: series(flat(80, 100)) }), oddsLoader: async () => odds });
+  assert.equal(r.trades.length, 1);
+  assert.equal(r.trades[0].openedAt, T0 + 40 * H, 'bought when the chance crossed 60%');
+});
+
+test('no trade → neutral verdict; live accounts are simulated on paper; limits on the period', async () => {
+  const { e, dir } = mainEngine();
+  const board = boardOf({ nodes: [{ id: 's', type: 'signal', config: { kind: 'price', asset: 'BTC', op: 'above', value: 1e9 } }, { id: 't', type: 'trigger', config: {} }, { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'buy', amount: { type: 'usd', value: 100 }, accountId: 'acc_live' } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] });
+  const r = await runBacktest({ board, from: T0, to: T0 + 48 * H, main: e, cacheDir: dir, loader: loaderFrom({ BTC: series(flat(48, 100)) }) });
+  assert.equal(r.summary.verdict.tone, 'neutral');
+  assert.ok(r.notes.some((n) => /simulated on paper/.test(n)));
+  await assert.rejects(runBacktest({ board, from: T0, to: T0 + 60000, main: e, cacheDir: dir }), /at least an hour/);
+  assert.equal(baseTimeframe(864e5), '1m'); assert.equal(baseTimeframe(7 * 864e5), '5m'); assert.equal(baseTimeframe(30 * 864e5), '15m'); assert.equal(baseTimeframe(90 * 864e5), '1h');
+});
+
+test('historical market: candles never include the future, aggregation to a larger timeframe', async () => {
+  const m = new HistoricalMarket({ from: T0, to: T0 + 10 * H, baseTf: '1h', loader: loaderFrom({ BTC: series([[0, 1, 2, 0.5, 1.5], [1, 1.5, 3, 1, 2], [2, 2, 4, 1.8, 3], [3, 3, 3, 3, 3]]) }) });
+  m.now = T0 + 2 * H + 1800000; // inside the third candle
+  const c = await m.candles('BTC', { timeframe: '1h', limit: 10 });
+  assert.equal(c.length, 3);
+  assert.equal(c.at(-1).c, 2, 'the forming candle shows the price known now, not its future close');
+  assert.equal((await m.price('BTC')).price, 2);
+  const c2 = await m.candles('BTC', { timeframe: '4h', limit: 10 });
+  assert.equal(c2.length, 1);
+  m.now = T0 + 3 * H;
+  assert.deepEqual(m.bar('BTC'), { t: T0 + 2 * H, o: 2, h: 4, l: 1.8, c: 3, v: 1 });
+  assert.equal(m.bar('BTC', T0 + 2 * H + 1), null, 'no high/low from before the position was opened');
+});

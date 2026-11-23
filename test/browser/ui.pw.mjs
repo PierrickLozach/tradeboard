@@ -31,6 +31,8 @@ const ai = http.createServer((req, res) => {
           { id: 'trg', type: 'trigger', config: { mode: 'every' } },
           { id: 'act', type: 'action', title: 'Follow his calls at 5×', config: { kind: 'follow', amount: { type: 'usd', value: 1000 }, instrument: 'futures', leverage: 5, stopLossPct: 5 } }],
         edges: [{ from: 'sig', to: 'trg' }, { from: 'trg', to: 'act' }] } };
+    } else if (/backtest/i.test(last.split('User:').pop())) {
+      reply = { reply: 'Running it now.', board: null, backtest: { days: 14 } };
     } else reply = /ready/.test(sys) ? 'ready' : { reply: 'How much per trade?', board: null };
     reply = typeof reply === 'string' ? reply : JSON.stringify(reply);
     res.setHeader('content-type', 'application/json');
@@ -40,6 +42,7 @@ const ai = http.createServer((req, res) => {
 await new Promise((r) => ai.listen(0, '127.0.0.1', r));
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-ui-'));
+process.env.TB_TEST_HISTORY = '1';
 const tb = createApp({ dataDir: dir, startEngine: false });
 let btc = 61520.5;
 tb.market.price = async (a) => ({ price: a.symbol === 'BTC' ? btc : 2000, change24h: -4.33 });
@@ -59,6 +62,9 @@ C.oddsNow = async () => ({ chance: 0.12, closed: false });
 C.optionChain = async () => ({ underlyingPrice: 345, source: 'test chain', contracts: [{ id: 'AAPL261224C00360000', expiry: '2026-12-24', right: 'call', strike: 360, bid: 5.3, ask: 5.5, delta: 0.31, multiplier: 100 }, { id: 'AAPL261224P00330000', expiry: '2026-12-24', right: 'put', strike: 330, bid: 4, ask: 4.2, delta: -0.28, multiplier: 100 }] });
 C.nextEarnings = async () => null; C.earningsFilings = async () => []; C.transcripts = async () => [];
 C.logo = async () => null;
+const { runBacktest: realRun } = await import('../../server/backtest/index.js');
+const btMod = await import('../../server/backtest/history.js');
+void realRun; void btMod;
 const srv = tb.app.listen(0, '127.0.0.1');
 await new Promise((r) => srv.once('listening', r));
 const base = `http://127.0.0.1:${srv.address().port}`;
@@ -431,6 +437,39 @@ try {
   await page.click('[data-m=save]');
   await page.waitForSelector('.node.trigger:has-text("every month on day 15")');
   ok('pickers: earnings beat, earnings call, news outlets + keywords, X accounts, Kalshi odds, weekly schedule, option preview, close all, sell all; editors reopen them');
+
+  // ---- backtest from the button, then from the chat
+  {
+    const bid3 = new URL(page.url()).pathname.split('/').pop();
+    // a simple board: buy BTC when it is below 70,000
+    await api(`/api/boards/${bid3}/graph`, { method: 'PUT', body: { nodes: [
+      { id: 's', type: 'signal', config: { kind: 'price', asset: 'BTC', op: 'below', value: 70000 } }, { id: 't', type: 'trigger', config: { when: 'anytime' } },
+      { id: 'a', type: 'action', config: { kind: 'trade', asset: 'BTC', side: 'long', leverage: 2, amount: { type: 'usd', value: 1000 }, stopLossPct: 5 } }], edges: [{ from: 's', to: 't' }, { from: 't', to: 'a' }] } });
+    await page.reload();
+    await page.waitForSelector('.node.action');
+    await page.click('[data-act=backtest]');
+    await page.waitForSelector('.modal:has-text("Backtest")');
+    await page.click('[data-days] [data-d="7"]');
+    await page.fill('[name=startBalance]', '5000');
+    await page.click('[data-run]');
+    await page.waitForSelector('.bt-verdict', { timeout: 60000 });
+    const verdict = await page.textContent('.bt-verdict');
+    assert.match(verdict, /in 7 days/);
+    assert.ok(await page.isVisible('.bt-stat:has-text("BTC buy & hold")'));
+    assert.ok(await page.isVisible('.bt-table td:has-text("Long BTC")'));
+    assert.ok(await page.isVisible('.bt-chart svg path'));
+    await page.screenshot({ path: path.join(OUT, '7-backtest.png') });
+    await page.waitForSelector('.bt-past');
+    await page.keyboard.press('Escape');
+    await page.fill('#composer-input', 'Backtest this over the last 2 weeks');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('.msg.assistant:has-text("Running a backtest over the last 14 days")');
+    await page.waitForSelector('.msg.assistant:has-text("Backtest over the last 14 days")', { timeout: 60000 });
+    await page.click('.bt-open');
+    await page.waitForSelector('.bt-verdict:has-text("in 14 days")');
+    await page.keyboard.press('Escape');
+  }
+  ok('backtest: from the button (7 days, $5,000) with verdict, stats, chart and trades; from the chat (“over the last 2 weeks”) with the result posted back');
 
   // ---- picker screenshots like Blink
   await page.click('[data-act=add][data-type=signal]');

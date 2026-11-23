@@ -113,10 +113,10 @@ export class PaperBroker {
     this.save();
     return { orderId: 'paper-' + Date.now().toString(36), symbol: asset.symbol, side, qty, price, notional: round(qty * price, 2), fee: round(fee, 4), nativeStops: false };
   }
-  async close({ asset, side, qty }) {
+  async close({ asset, side, qty, price: given }) {
     const p = this.s.positions.find((x) => x.asset.symbol === asset.symbol && (!side || x.side === side));
     if (!p) throw new BrokerError(`No open ${side || ''} paper position on ${asset.symbol}`);
-    const { price } = await this.market.price(asset);
+    const price = given ?? (await this.market.price(asset)).price;
     let q = Math.min(p.qty, qty ?? p.qty);
     if (q >= p.qty * (1 - 1e-6)) q = p.qty; // a close of (almost) everything closes everything: no dust
     const part = q / p.qty;

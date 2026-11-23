@@ -1,6 +1,7 @@
 // Tradeboard server: REST API + live events + static frontend.
 import express from 'express';
 import path from 'node:path';
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Store, SecretBox, mask, uid } from './store.js';
@@ -13,6 +14,7 @@ import { applyGraph, normalizeNode, newBoard, layout } from './board.js';
 import { chat, describeTest } from './agent.js';
 import { Catalog, NEWS_OUTLETS, ODDS_CATEGORIES } from './catalog.js';
 import { nextSlot } from './engine.js';
+import { runBacktest } from './backtest/index.js';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const ACCOUNT_SECRETS = ['apiKey', 'secret', 'password', 'uid', 'walletAddress', 'privateKey', 'login', 'twofa', 'token'];
@@ -372,6 +374,53 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     return p;
   }));
 
+  // ---------- backtests (run as jobs; results kept in db.backtests)
+  const jobs = new Map();
+  // the browser test supplies made-up history (no network); never set outside tests
+  const testHistory = process.env.TB_TEST_HISTORY === '1' ? { loader: async (a, from, to) => { const c = []; for (let t = Math.floor(from / 36e5) * 36e5, i = 0; t < to; t += 36e5, i++) { const px = 68000 + 2500 * Math.sin(i / 9) - i * 4; c.push({ t, o: px, h: px * 1.004, l: px * 0.996, c: px * (1 + Math.sin(i) / 400) }); } return { candles: c, source: 'test candles', tf: '1h' }; } } : null;
+  const btSummary = (r) => ({ id: r.id, boardId: r.boardId, at: r.at, params: r.params, summary: r.summary });
+  function startBacktest(b, opts = {}) {
+    const running = [...jobs.values()].find((j) => j.boardId === b.id && j.status === 'running');
+    if (running) return running;
+    const job = { id: 'job_' + uid(), boardId: b.id, status: 'running', phase: 'Starting', progress: 0, startedAt: Date.now(), params: opts };
+    jobs.set(job.id, job);
+    const send = () => emit({ type: 'backtest', job: { ...job, result: undefined } });
+    runBacktest({ board: b, ...opts, ...(testHistory || {}), main: engine, cacheDir: path.join(dataDir, 'cache', 'history'), fetchImpl, onProgress: ({ phase, progress }) => { job.phase = phase; job.progress = progress; send(); } })
+      .then((r) => {
+        job.status = 'done'; job.progress = 1; job.phase = 'Done'; job.resultId = r.id;
+        const dir = path.join(dataDir, 'backtests');
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.writeFileSync(path.join(dir, r.id + '.json'), JSON.stringify(r), { mode: 0o600 });
+        const keep = [btSummary(r), ...(db.backtests || [])];
+        for (const old of keep.slice(50)) fs.rmSync(path.join(dir, old.id + '.json'), { force: true });
+        db.backtests = keep.slice(0, 50);
+        store.save();
+        opts.onDone?.(r);
+      })
+      .catch((e) => { job.status = 'error'; job.error = e.message; opts.onError?.(e); })
+      .finally(() => { send(); setTimeout(() => jobs.delete(job.id), 3600000).unref(); });
+    send();
+    return job;
+  }
+  app.post('/api/boards/:id/backtest', wrap((req) => {
+    const b = getBoard(req.params.id);
+    const q = req.body || {};
+    const job = startBacktest(b, { days: Number(q.days) || 30, from: q.from ? Date.parse(q.from) : undefined, to: q.to ? Date.parse(q.to) : undefined, startBalance: Math.max(100, Number(q.startBalance) || 10000), latencySeconds: Math.max(0, Math.min(3600, Number(q.latencySeconds ?? 60))), maxPosts: Math.max(10, Math.min(3000, Number(q.maxPosts) || 400)) });
+    return { ...job };
+  }));
+  app.get('/api/backtest-jobs/:id', wrap((req) => { const j = jobs.get(req.params.id); if (!j) throw err('Job not found', 404); return j; }));
+  app.get('/api/boards/:id/backtests', wrap((req) => (db.backtests || []).filter((r) => r.boardId === req.params.id).map(btSummary)));
+  app.get('/api/backtests/:id', wrap((req) => {
+    if (!/^bt_[a-f0-9]{10}$/.test(req.params.id)) throw err('Backtest not found', 404);
+    try { return JSON.parse(fs.readFileSync(path.join(dataDir, 'backtests', req.params.id + '.json'), 'utf8')); } catch { throw err('Backtest not found', 404); }
+  }));
+  app.delete('/api/backtests/:id', wrap((req) => {
+    if (!/^bt_[a-f0-9]{10}$/.test(req.params.id)) throw err('Backtest not found', 404);
+    db.backtests = (db.backtests || []).filter((r) => r.id !== req.params.id);
+    fs.rmSync(path.join(dataDir, 'backtests', req.params.id + '.json'), { force: true });
+    store.save();
+  }));
+
   // ---------- chat
   app.post('/api/boards/:id/chat', wrap(async (req) => {
     const b = getBoard(req.params.id);
@@ -389,6 +438,15 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
       if (d) reply += '\n\n' + d;
     }
     if (r.status) setStatus(b, r.status);
+    if (r.backtest && b.nodes.some((n) => n.type === 'action')) {
+      const days = Math.max(1, Math.min(365, Number(r.backtest.days) || 30));
+      startBacktest(b, { days, startBalance: Number(r.backtest.startBalance) || 10000, onDone: (res) => {
+        const s = res.summary;
+        b.chat.push({ role: 'assistant', at: Date.now(), backtestId: res.id, text: `Backtest over the last ${days} days: ${s.verdict.text}\n\n${s.trades} trade${s.trades === 1 ? '' : 's'} (${s.wins} won, ${s.losses} lost${s.openAtEnd ? `, ${s.openAtEnd} still open` : ''})${s.postsRead ? `, ${s.postsRead} posts read, ${s.calls} trade calls found` : ''}.` });
+        touch(b);
+      }, onError: (e) => { b.chat.push({ role: 'assistant', at: Date.now(), error: true, text: `The backtest failed: ${e.message}` }); touch(b); } });
+      reply += `\n\nRunning a backtest over the last ${days} days; the result will appear here in a moment.`;
+    }
     b.chat.push({ role: 'assistant', text: reply, rules: r.rules || [], at: Date.now(), error: r.error || undefined });
     if (b.chat.length > 200) b.chat = b.chat.slice(-200);
     if (b.name === 'New board' && !r.changed && b.chat.length <= 2) b.name = text.slice(0, 48) + (text.length > 48 ? '…' : '');

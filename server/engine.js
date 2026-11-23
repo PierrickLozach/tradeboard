@@ -180,6 +180,7 @@ export class Engine {
     const st = (a.state ||= {});
     st.lastRun = this.now();
     try {
+      if (c.kind === 'notify' && this.dryRun) { st.result = 'Would send a notification'; this.log(board, 'notify', a.title, 'Notification (not sent in a backtest)', { nodeId: a.id }); return { id: a.id, ok: true }; }
       if (c.kind === 'notify') {
         if (!/^https?:\/\//.test(c.url || '')) throw new Error('Notification URL missing');
         const text = `${board.name}: ${c.message || a.title}${evidence?.text ? `\n“${evidence.text.slice(0, 200)}”` : ''}`;
@@ -222,7 +223,7 @@ export class Engine {
       const usd = await this.amountUsd(broker, c.amount);
       const side = c.side === 'short' ? 'short' : 'long';
       const spot = c.side === 'buy';
-      const pos = await this.openPosition(board, a, { accountId, asset, side, spot, usd, leverage: spot ? 1 : c.leverage, stopLossPct: c.stopLossPct, takeProfitPct: c.takeProfitSteps?.length ? null : c.takeProfitPct, tpPctSteps: c.takeProfitSteps, trailingStopPct: c.trailingStopPct });
+      const pos = await this.openPosition(board, a, { accountId, asset, side, spot, usd, leverage: spot ? 1 : c.leverage, stopLossPct: c.stopLossPct, takeProfitPct: c.takeProfitSteps?.length ? null : c.takeProfitPct, tpPctSteps: c.takeProfitSteps, trailingStopPct: c.trailingStopPct, source: evidence ? { post: evidence } : undefined });
       return { id: a.id, ok: true, position: pos.id };
     } catch (e) {
       st.result = e.message;
@@ -478,22 +479,35 @@ export class Engine {
       try { price = (await this.market.price(p.asset)).price; } catch { continue; }
       p.mark = price;
       const dir = p.side === 'long' ? 1 : -1;
-      if (dir * (price - p.best) > 0) p.best = price;
-      if (p.trailingStopPct) {
-        const trail = p.best * (1 - (dir * p.trailingStopPct) / 100);
-        if (!p.stopLossPrice || dir * (trail - p.stopLossPrice) > 0) p.stopLossPrice = trail;
+      // a backtest gives the whole candle: stops and targets are checked on its high and low,
+      // and filled at their level (or at the open when the price gapped through them)
+      const bar = this.market.bar ? this.market.bar(p.asset, p.openedAt) : null;
+      const lo = bar ? Math.min(bar.l, price) : price, hi = bar ? Math.max(bar.h, price) : price;
+      const worst = dir > 0 ? lo : hi, top = dir > 0 ? hi : lo;
+      const stopFill = (lvl) => (bar ? (dir * (bar.o - lvl) <= 0 ? bar.o : lvl) : undefined);
+      const tpFill = (lvl) => (bar ? (dir * (bar.o - lvl) >= 0 ? bar.o : lvl) : undefined);
+      if (!bar) {
+        if (dir * (price - p.best) > 0) p.best = price;
+        if (p.trailingStopPct) { const trail = p.best * (1 - (dir * p.trailingStopPct) / 100); if (!p.stopLossPrice || dir * (trail - p.stopLossPrice) > 0) p.stopLossPrice = trail; }
       }
       p.unrealized = dir * (price - p.entry) * p.qty;
-      if (p.platform === 'paper' && p.leverage > 1 && p.unrealized <= -p.margin * (p.qty / p.initialQty)) { await this.closePosition(p, 'Liquidated', 1); continue; }
+      if (p.platform === 'paper' && p.leverage > 1) {
+        const liq = p.entry - (dir * p.margin) / p.initialQty;
+        if (dir * (worst - liq) <= 0) { await this.closePosition(p, 'Liquidated', 1, stopFill(liq)); continue; }
+      }
       const watchSl = p.native !== true && p.native !== 'sl';
-      if (watchSl && p.stopLossPrice && dir * (price - p.stopLossPrice) <= 0) { await this.closePosition(p, 'Stop loss', 1); continue; }
-      if (p.native !== true && p.takeProfitPrice && dir * (price - p.takeProfitPrice) >= 0) { await this.closePosition(p, 'Take profit', 1); continue; }
+      if (watchSl && p.stopLossPrice && dir * (worst - p.stopLossPrice) <= 0) { await this.closePosition(p, 'Stop loss', 1, stopFill(p.stopLossPrice)); continue; }
+      if (p.native !== true && p.takeProfitPrice && dir * (top - p.takeProfitPrice) >= 0) { await this.closePosition(p, 'Take profit', 1, tpFill(p.takeProfitPrice)); continue; }
       for (const s of p.tpSteps || []) {
-        if (s.done || dir * (price - s.price) < 0) continue;
+        if (s.done || dir * (top - s.price) < 0) continue;
         s.done = true;
         const last = p.tpSteps.every((x) => x.done);
-        await this.closePosition(p, `Take profit +${s.pct}%`, last ? 1 : Math.min(1, (p.initialQty * s.sizePct) / 100 / p.qty));
+        await this.closePosition(p, `Take profit +${s.pct}%`, last ? 1 : Math.min(1, (p.initialQty * s.sizePct) / 100 / p.qty), tpFill(s.price));
         if (p.status !== 'open') break;
+      }
+      if (bar && p.status === 'open') {
+        if (dir * (top - p.best) > 0) p.best = top;
+        if (p.trailingStopPct) { const trail = p.best * (1 - (dir * p.trailingStopPct) / 100); if (!p.stopLossPrice || dir * (trail - p.stopLossPrice) > 0) p.stopLossPrice = trail; }
       }
     }
     // positions closed on the exchange itself (native stops) are synced every 5 minutes
@@ -530,7 +544,7 @@ export class Engine {
     }
     try {
       const qty = fraction >= 0.999 ? p.qty : p.qty * fraction;
-      const f = await this.broker(p.accountId).close({ asset: p.asset, side: p.side, qty });
+      const f = await this.broker(p.accountId).close({ asset: p.asset, side: p.side, qty, price: settlePrice });
       const exit = f.price || p.mark;
       const pnl = f.pnl ?? (p.side === 'long' ? 1 : -1) * (exit - p.entry) * f.qty;
       p.qty -= f.qty || qty;
