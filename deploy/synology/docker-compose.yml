@@ -1,17 +1,21 @@
-# Container Manager → Project → Create → this folder. The image is built on the NAS.
+# Tradeboard on the Synology NAS. Lives in /volume1/docker/tradeboard:
+#   app/   the code (git clone of the "release" branch, updated by update.sh)
+#   data/  boards, keys (encrypted), audit trail; never touched by updates
+#   .env   APP_PASSWORD, ALLOWED_HOSTS (only on the NAS)
+# update.sh copies this file to the folder root and runs: docker compose -p tradeboard up -d --build
 services:
   tradeboard:
     build:
-      context: .
+      context: ./app
       dockerfile: deploy/synology/Dockerfile
     image: tradeboard:latest
     container_name: tradeboard
     restart: unless-stopped
-    env_file: .env                 # APP_PASSWORD, ALLOWED_HOSTS (kept on the NAS only)
+    env_file: .env
     environment:
       TRUST_PROXY: "1"             # DSM's reverse proxy is the only hop in front of it
     ports:
-      - "127.0.0.1:8790:8790"      # reachable only through the reverse proxy, never directly from the network
+      - "127.0.0.1:8790:8790"      # only through the reverse proxy, never directly from the network
     volumes:
       - ./data:/data
     stop_grace_period: 30s         # time to save its files on the way out

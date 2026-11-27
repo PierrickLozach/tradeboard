@@ -4,3 +4,4 @@ data/
 .DS_Store
 test/browser/out/
 test/redteam-results.json
+.env
