@@ -1,7 +1,8 @@
 data
 node_modules
 test
-deploy
+deploy/cloudflare
 .git
+.env
 *.log
 .DS_Store
