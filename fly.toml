@@ -1,0 +1,34 @@
+# Tradeboard on Fly.io: one always-on 512 MB machine in Paris with a 1 GB volume (about $4.40/month,
+# inside the Free plan's $5). Deploy: fly deploy --ha=false (GitHub does it after the tests pass).
+app = "tradeboard-pierrick"
+primary_region = "cdg"
+
+[build]
+  dockerfile = "deploy/fly/Dockerfile"
+
+[env]
+  TRUST_PROXY = "1"            # Fly's proxy is the only hop in front of the app
+
+[[mounts]]
+  source = "tb_data"
+  destination = "/data"
+  initial_size = "1gb"
+
+[http_service]
+  internal_port = 8790
+  force_https = true
+  auto_stop_machines = "off"   # the board must keep checking: never sleep
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "60s"
+    timeout = "10s"
+    method = "GET"
+    path = "/healthz"
+
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1
