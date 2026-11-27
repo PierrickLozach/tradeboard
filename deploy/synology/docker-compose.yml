@@ -1,0 +1,20 @@
+# Container Manager → Project → Create → this folder. The image is built on the NAS.
+services:
+  tradeboard:
+    build:
+      context: .
+      dockerfile: deploy/synology/Dockerfile
+    image: tradeboard:latest
+    container_name: tradeboard
+    restart: unless-stopped
+    env_file: .env                 # APP_PASSWORD, ALLOWED_HOSTS (kept on the NAS only)
+    environment:
+      TRUST_PROXY: "1"             # DSM's reverse proxy is the only hop in front of it
+    ports:
+      - "127.0.0.1:8790:8790"      # reachable only through the reverse proxy, never directly from the network
+    volumes:
+      - ./data:/data
+    stop_grace_period: 30s         # time to save its files on the way out
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }

@@ -755,7 +755,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   // ---------- live events
   app.get('/api/events', (req, res) => {
     if (clients.size >= 50) return res.status(503).json({ error: 'Too many open windows' });
-    res.set({ 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    res.set({ 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' }); // nginx (DSM reverse proxy) must not buffer live events
     res.flushHeaders();
     res.write('retry: 3000\n\n');
     clients.add(res);
