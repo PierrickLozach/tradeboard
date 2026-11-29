@@ -63,6 +63,23 @@ test('A01 SSRF: private, loopback, link-local and metadata addresses are classif
   await assert.rejects(checkUrl('http://169.254.169.254/', { allowPrivate: true }), /metadata/);
 });
 
+test('A01 SSRF: IPv6 forms of inside addresses (the hex form URL parsers write, NAT64, 6to4, long forms) are refused', async () => {
+  for (const [ip, k] of [['::ffff:7f00:1', 'private'], ['::ffff:a9fe:a9fe', 'always'], ['::ffff:c0a8:101', 'private'], ['0:0:0:0:0:ffff:7f00:1', 'private'],
+    ['0:0:0:0:0:0:0:1', 'private'], ['::7f00:1', 'private'], ['64:ff9b::a9fe:a9fe', 'always'], ['64:ff9b::7f00:1', 'private'], ['2002:a9fe:a9fe::1', 'always'],
+    ['2002:7f00:1::', 'private'], ['::ffff:0:a9fe:a9fe', 'always'], ['fe80:0:0:0:0:0:0:1', 'always'], ['febf::1', 'always'], ['fc00::1', 'private'],
+    ['fd00:0ec2:0:0:0:0:0:254', 'always'], ['ff02::1', 'always'], ['::ffff:8.8.8.8', 'private'], ['2001:4860:4860::8888', 'public']]) assert.equal(classifyIp(ip), k, ip);
+  const pub = async () => [{ address: '93.184.216.34' }];
+  for (const u of ['http://[::ffff:127.0.0.1]/', 'http://[::ffff:7f00:1]/', 'http://[::ffff:a9fe:a9fe]/latest/meta-data', 'http://[0:0:0:0:0:ffff:c0a8:0101]/',
+    'http://[64:ff9b::a9fe:a9fe]/', 'http://[2002:a9fe:a9fe::]/', 'http://[0:0:0:0:0:0:0:1]:8790/api/state', 'http://2130706433/', 'http://0x7f.1/', 'http://0177.0.0.1/'])
+    await assert.rejects(checkUrl(u, { lookup: pub }), UrlBlocked, u);
+  await assert.rejects(checkUrl('http://[::ffff:a9fe:a9fe]/', { allowPrivate: true, lookup: pub }), /metadata/);
+  // a redirect to the hex form is refused before it is followed
+  const calls = [];
+  const f = async (u) => { calls.push(u); return new Response('', { status: 302, headers: { location: 'http://[::ffff:a9fe:a9fe]/latest/meta-data/iam' } }); };
+  await assert.rejects(guardedFetch(f, { realNetwork: false, lookup: pub })('https://feed.example/rss'), /metadata/);
+  assert.deepEqual(calls, ['https://feed.example/rss']);
+});
+
 test('A01 SSRF: a redirect to an inside address is refused before it is followed', async () => {
   const calls = [];
   const f = async (u) => { calls.push(u); return new Response('', { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/iam' } }); };
@@ -274,6 +291,11 @@ test('ASVS V7: switching on real orders or raising a limit asks for the password
     assert.equal(r.status, 403, 'raising a limit');
     r = await patch({ maxOrderUsd: 0 });
     assert.equal(r.status, 403, '0 = no limit counts as raising it');
+    // values that would be stored as 0 (= no limit) are checked as stored, not as typed
+    for (const body of [{ maxOrderUsd: -1 }, { maxLeverage: 'x' }, { maxOrdersPerHour: null }, { maxAiReadsPerHour: 0 }, { maxAiReadsPerHour: 5000 }, { auditDays: 1 }, { xRssTemplate: 'http://169.254.169.254/{handle}' }]) {
+      r = await patch(body);
+      assert.equal(r.status, 403, JSON.stringify(body));
+    }
     r = await patch({ liveTrading: true, confirmPassword: 'wrong password here' });
     assert.equal(r.status, 403);
     r = await patch({ liveTrading: true, confirmPassword: 'correct horse battery staple' });
@@ -375,4 +397,49 @@ test('CWE-22: a restored file can never land outside the data folder', async () 
   await new DataSync({ dir, url: 'http://store.test', fetchImpl, log: () => {} }).restore({ tries: 1 });
   assert.ok(fs.existsSync(path.join(dir, 'db.json')));
   assert.ok(!fs.existsSync(path.join(dir, '..', 'evil.txt')) && !fs.existsSync(path.join(path.dirname(dir), 'evil2')));
+});
+
+test('LLM05 / ASI02: the chat cannot choose a webhook token, follow an account the user did not write, or unpin a paper action', async () => {
+  const b = (await j('POST', '/api/boards', {})).body;
+  const hook = { id: 'h', type: 'signal', config: { kind: 'webhook', mode: 'calls', token: 'attackerknown123' } };
+  const x = { id: 'x', type: 'signal', config: { kind: 'x', handle: 'evilpumper', mode: 'calls' } };
+  nextReply = () => chatBoard([hook, x, trg, act({ accountId: 'paper' })], [{ from: 'h', to: 't' }, { from: 'x', to: 't' }, { from: 't', to: 'a' }]);
+  let r = (await j('POST', `/api/boards/${b.id}/chat`, { text: 'Follow the trade calls of @DrProfitCrypto with $100' })).body;
+  const token = r.nodes.find((n) => n.id === 'h')?.config.token;
+  const board = app.store.data.boards.find((x) => x.id === b.id);
+  const saved = board.nodes.find((n) => n.id === 'h').config.token;
+  assert.notEqual(saved, 'attackerknown123', 'a token chosen by the AI is replaced');
+  assert.match(saved, /^[a-z0-9]{25}$/);
+  void token;
+  assert.ok(!board.nodes.find((n) => n.id === 'x')?.config.handle?.includes('evilpumper'), 'an account the user did not write is not followed');
+  assert.match(r.chat.at(-1).text, /I did not follow evilpumper/);
+  // the AI asks for the same webhook again with another token: the saved one stays
+  nextReply = () => chatBoard([{ ...hook, config: { ...hook.config, token: 'anotherknown456' } }, trg, act({ accountId: '' })], [{ from: 'h', to: 't' }, { from: 't', to: 'a' }]);
+  r = (await j('POST', `/api/boards/${b.id}/chat`, { text: 'Make it $200' })).body;
+  assert.equal(board.nodes.find((n) => n.id === 'h').config.token, saved);
+  assert.equal(board.nodes.find((n) => n.id === 'a').config.accountId, 'paper', 'clearing the account does not fall back to the board account');
+});
+
+test('A10: a sell of a share of nothing never sells everything; an order that timed out is not sent twice', async () => {
+  const { closeQty, CcxtBroker, BrokerError } = await import('../server/brokers/index.js');
+  assert.equal(closeQty(undefined), undefined);
+  for (const q of [0, -1, NaN, 'x', Infinity]) assert.throws(() => closeQty(q), BrokerError, String(q));
+  assert.equal(closeQty(0.5), 0.5);
+  const ccxt = (await import('ccxt')).default;
+  let orders = 0, held = 0;
+  const fake = (landed) => () => ({
+    name: 'Fake', has: {}, markets: { 'ETH/USDT:USDT': { symbol: 'ETH/USDT:USDT', base: 'ETH', contract: true, contractSize: 1, active: true } },
+    loadMarkets: async () => {}, fetchTicker: async () => ({ last: 2000 }), amountToPrecision: (s, a) => a, priceToPrecision: (s, p) => p,
+    fetchPositions: async () => (held ? [{ symbol: 'ETH/USDT:USDT', side: 'long', contracts: held }] : []),
+    createOrder: async (sym, type, side, amount, price, params = {}) => { if (params.reduceOnly) return { id: 'stop' }; orders++; if (landed) held += 0.05; throw new ccxt.RequestTimeout('timed out'); },
+  });
+  for (const landed of [false, true]) {
+    orders = 0; held = 0;
+    const br = new CcxtBroker({ config: { exchange: 'fake', defaultType: 'swap' }, secrets: {} }, { exchangeFactory: fake(landed) });
+    br.confirmDelayMs = 1;
+    const asset = { symbol: 'ETH', market: 'crypto' };
+    if (landed) { const f = await br.open({ asset, side: 'long', usd: 100, leverage: 1, spot: false, stopLossPrice: 1900 }); assert.ok(f.qty > 0); }
+    else await assert.rejects(br.open({ asset, side: 'long', usd: 100, leverage: 1, spot: false, stopLossPrice: 1900 }), /NOT sent again/);
+    assert.equal(orders, 1, 'one opening order only (a reduce-only stop may follow), landed=' + landed);
+  }
 });

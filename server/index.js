@@ -11,13 +11,14 @@ import { PLATFORMS, ccxtExchanges, makeBroker } from './brokers/index.js';
 import { Market, resolveAsset } from './market/index.js';
 import { SIGNAL_KINDS } from './signals/index.js';
 import { Engine, PAPER_ACCOUNT } from './engine.js';
-import { applyGraph, normalizeNode, newBoard, layout } from './board.js';
+import { applyGraph, normalizeNode, newBoard, layout, newToken } from './board.js';
 import { chat, describeTest } from './agent.js';
 import { Catalog, NEWS_OUTLETS, ODDS_CATEGORIES } from './catalog.js';
 import { nextSlot } from './engine.js';
 import { runBacktest } from './backtest/index.js';
 import { installNetwork, resilientFetch } from './net.js';
 import { Audit, trace, toCsv, LEVELS } from './audit.js';
+import { ipv6Words, embeddedV4 } from './urlguard.js';
 
 // real runs: short-lived keep-alive and one retry on a fresh connection; tests pass their own fetch
 function defaultFetch() { installNetwork(); return resilientFetch(); }
@@ -48,7 +49,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false);
 
   // ---------- security headers, host check (DNS rebinding), origin check (CSRF), optional password
-  const sessionKey = crypto.createHash('sha256').update(box.key).update('session').digest();
+  // the password is part of the session key: a new APP_PASSWORD ends every session made with the old one (OWASP A07)
+  const sessionKey = crypto.createHash('sha256').update(box.key).update('session').update(crypto.createHash('sha256').update(password || '').digest()).digest();
   const sign = (v) => v + '.' + crypto.createHmac('sha256', sessionKey).update(v).digest('base64url');
   // session cookie: "<expiry>:<random id>:<epoch>" signed; signing out bumps the epoch, which ends every session
   const verify = (s) => {
@@ -184,25 +186,34 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.use('/hooks', express.text({ type: () => true, limit: '64kb' }));
 
   const fails = new Map();
-  app.get('/healthz', (req, res) => res.json({ ok: true, boardsOn: db.boards.filter((b) => b.status === 'on').length, uptime: Math.round(process.uptime()), engine: startEngine }));
+  const globalFails = [];
+  // public (Fly's health check): says only that the app answers, nothing about the boards
+  app.get('/healthz', (req, res) => res.json({ ok: true }));
   app.get('/api/session', (req, res) => res.json({ passwordRequired: !!password, signedIn: !password || verify(cookie(req, 'tb_sid')) }));
   app.post('/api/login', (req, res) => {
     // behind TRUST_PROXY the proxy's last hop is trusted, never a header the client wrote itself
     const ip = (process.env.TRUST_PROXY === '1' ? req.ip : req.socket.remoteAddress) || '?';
-    const f = fails.get(ip) || { n: 0, until: 0, locks: 0 };
+    // one IPv6 subscriber gets a whole /64: the lockout counts the /64, not each address in it
+    const words = ipv6Words(String(ip).replace(/^::ffff:(?=\d)/, ''));
+    const who = words && !embeddedV4(ip) ? words.slice(0, 4).map((w) => w.toString(16)).join(':') + '::/64' : String(ip).replace(/^::ffff:/, '');
+    const f = fails.get(who) || { n: 0, until: 0, locks: 0 };
     if (f.until > Date.now()) return res.status(429).json({ error: `Too many attempts, wait ${Math.ceil((f.until - Date.now()) / 60000)} min` });
+    // everyone together: at most 100 wrong passwords an hour, then sign-in waits (a spread-out guessing attack)
+    const hourAgo = Date.now() - 3600000;
+    globalFails.splice(0, globalFails.findIndex((t) => t > hourAgo) === -1 ? globalFails.length : globalFails.findIndex((t) => t > hourAgo));
+    if (globalFails.length >= 100) return res.status(429).json({ error: 'Too many wrong passwords recently: sign-in is paused, try again later' });
     const a = crypto.createHash('sha256').update(String(req.body?.password || '').slice(0, 1000)).digest();
     const b = crypto.createHash('sha256').update(password).digest();
     if (!password || !crypto.timingSafeEqual(a, b)) {
-      f.n++;
+      f.n++; globalFails.push(Date.now());
       // 5 wrong passwords: locked 1 min, then 2, 4, 8… up to an hour
       if (f.n >= 5) { f.until = Date.now() + Math.min(3600000, 60000 * 2 ** f.locks); f.locks++; f.n = 0; }
-      fails.delete(ip); fails.set(ip, f);
+      fails.delete(who); fails.set(who, f);
       while (fails.size > 1000) fails.delete(fails.keys().next().value);
       trace({ type: 'system', level: f.until > Date.now() ? 'error' : 'warn', title: f.until > Date.now() ? 'Sign-in locked after wrong passwords' : 'Wrong password', text: `from ${ip}`, data: { ip, lockedUntil: f.until || null } });
       return res.status(401).json({ error: 'Wrong password' });
     }
-    fails.delete(ip);
+    fails.delete(who);
     trace({ type: 'system', level: 'event', title: 'Signed in', text: `from ${ip}`, data: { ip } });
     const secure = req.secure ? '; Secure' : '';
     res.set('Set-Cookie', `tb_sid=${newSession()}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${30 * 86400}${secure}`).json({ ok: true });
@@ -267,6 +278,16 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     }
     return { config: { ...config }, secrets: { ...secrets } };
   }
+  // fields that decide WHERE saved keys are sent: when one of them changes, the saved keys are not reused and must be
+  // typed again (OWASP A01/A04, LLM02: a stolen session cannot point a provider at its own server to collect the key)
+  const ADDRESS_FIELD = /url|endpoint|host|gateway|headers|^exchange$/i;
+  const addressChanged = (body, oldConfig = {}) => Object.keys(body || {}).some((k) => ADDRESS_FIELD.test(k) && JSON.stringify(typeof body[k] === 'string' ? body[k].trim() : body[k] ?? '') !== JSON.stringify(oldConfig[k] ?? ''));
+  const keptSecrets = (body, oldConfig, sealed, what) => {
+    if (!addressChanged(body, oldConfig)) return box.open(sealed) || {};
+    const old = box.open(sealed) || {};
+    if (Object.keys(old).length) trace({ type: 'config', level: 'warn', source: 'you', title: `${what}: address changed, saved keys not reused`, text: 'Type the keys again for the new address' });
+    return {};
+  };
   const providerSecrets = (type) => (byType(type)?.fields || []).filter((f) => f.secret).map((f) => f.name);
   const providerFields = (type) => (byType(type)?.fields || []).map((f) => f.name);
   const accountFields = (platform) => [...(PLATFORMS.find((x) => x.platform === platform)?.fields || []).map((f) => f.name), ...ACCOUNT_SECRETS, 'passphrase', 'sandbox'];
@@ -291,16 +312,29 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     const ig = box.open(secrets?.instagram) || {};
     return { ...s, xBearerToken: mask(x.bearerToken), twitterapiKey: mask(x.twitterapiKey), instagramSessionId: mask(ig.sessionId) };
   }
-  // switching on real orders, raising a limit or opening blocks to the local network asks for the password again (ASVS V7)
+  // switching on real orders, raising or removing a limit, opening blocks to the local network, shortening the audit
+  // history or changing the addresses posts are fetched from asks for the password again (ASVS V7). The check is made
+  // on the values that WILL be stored (a -1, "x" or null would otherwise be stored as 0 = "no limit" unchecked).
+  const LIMITS = ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'maxOrdersPerHour', 'maxAiReadsPerHour'];
+  const LIMIT_DEFAULT = { maxAiReadsPerHour: 300 };
+  const limitValue = (v) => Math.max(0, Number(v) || 0);
+  const loosened = (k, b, s) => {
+    if (!(k in b)) return false;
+    const now = Number(s[k] ?? LIMIT_DEFAULT[k] ?? 0) || 0, next = limitValue(b[k]);
+    if (now === 0) return false;                     // already off
+    return next === 0 || next > now;                 // switched off, or raised
+  };
   const RISKY = (b, s) => (b.liveTrading === true && !s.liveTrading) || (b.allowPrivateUrls === true && !s.allowPrivateUrls)
-    || ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'maxOrdersPerHour'].some((k) => k in b && (Number(b[k]) === 0 ? Number(s[k]) !== 0 : Number(b[k]) > Number(s[k] || 0) && Number(s[k]) !== 0));
+    || LIMITS.some((k) => loosened(k, b, s))
+    || ('auditDays' in b && Math.min(365, Math.max(1, Number(b.auditDays) || 30)) < (Number(s.auditDays) || 30))
+    || ['xRssTemplate', 'instagramRssTemplate'].some((k) => k in b && String(b[k] || '').trim() !== String(s[k] || '').trim() && String(b[k] || '').trim() !== '');
   const passwordOk = (v) => !password || (typeof v === 'string' && crypto.timingSafeEqual(crypto.createHash('sha256').update(v.slice(0, 1000)).digest(), crypto.createHash('sha256').update(password).digest()));
   app.patch('/api/settings', wrap((req) => {
     const b = req.body || {};
     const s = db.settings;
     if (password && RISKY(b, s) && !passwordOk(b.confirmPassword)) throw Object.assign(err('Type your password to confirm this change', 403), { reauth: true });
     for (const k of ['liveTrading', 'allowPrivateUrls']) if (k in b) s[k] = b[k] === true;
-    for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds', 'maxOrdersPerHour', 'maxAiReadsPerHour']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
+    for (const k of ['tickSeconds', ...LIMITS]) if (k in b) s[k] = limitValue(b[k]);
     if ('panes' in b && b.panes && typeof b.panes === 'object' && !(Number(b.panes.at) && Number(s.panes?.at) > Number(b.panes.at))) { const n = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, Number(v) || 0))); s.panes = { side: n(b.panes.side, 110, 360), left: n(b.panes.left, 280, 760), at: Math.min(Date.now() + 864e5, Math.max(0, Number(b.panes.at) || Date.now())) }; }
     if ('checkEverySeconds' in b) s.checkEverySeconds = Math.min(86400, Math.max(15, Number(b.checkEverySeconds) || 300));
     if ('auditDays' in b) { s.auditDays = Math.min(365, Math.max(1, Number(b.auditDays) || 30)); audit.days = s.auditDays; audit.prune(); }
@@ -349,7 +383,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.patch('/api/providers/:id', wrap((req) => {
     const p = db.providers.find((x) => x.id === req.params.id) || (() => { throw err('Not found', 404); })();
     const b = req.body || {};
-    const { config, secrets } = splitFields(b, providerSecrets(p.type), box.open(p.secrets) || {}, providerFields(p.type));
+    const { config, secrets } = splitFields(b, providerSecrets(p.type), keptSecrets(b, p.config, p.secrets, p.name), providerFields(p.type));
     p.config = { ...p.config, ...config };
     p.secrets = box.seal(secrets);
     if (b.name) p.name = String(b.name).slice(0, 60);
@@ -368,7 +402,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     let prov;
     if (b.id) {
       const p = db.providers.find((x) => x.id === b.id) || (() => { throw err('Not found', 404); })();
-      const { config, secrets } = splitFields(b, providerSecrets(p.type), box.open(p.secrets) || {}, providerFields(p.type));
+      const { config, secrets } = splitFields(b, providerSecrets(p.type), addressChanged(b, p.config) ? {} : box.open(p.secrets) || {}, providerFields(p.type));
       prov = { type: p.type, model: b.model || p.model, ...p.config, ...config, ...secrets };
     } else {
       const { config, secrets } = splitFields(b, providerSecrets(b.type), {}, providerFields(b.type));
@@ -393,7 +427,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   }));
   app.patch('/api/accounts/:id', wrap((req) => {
     const a = db.accounts.find((x) => x.id === req.params.id) || (() => { throw err('Not found', 404); })();
-    const { config, secrets } = splitFields(req.body, ACCOUNT_SECRETS, box.open(a.secrets) || {}, accountFields(a.platform));
+    const { config, secrets } = splitFields(req.body, ACCOUNT_SECRETS, keptSecrets(req.body, a.config, a.secrets, a.name), accountFields(a.platform));
     a.config = { ...a.config, ...config };
     a.secrets = box.seal(secrets);
     if (req.body?.name) a.name = String(req.body.name).slice(0, 60);
@@ -470,7 +504,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   function setStatus(b, status) {
     if (b.status === status) return;
     b.status = status;
-    if (status === 'on') { b.armedAt = Date.now(); for (const n of b.nodes) if (n.type === 'trigger') { n.state ||= {}; n.state.armedAt = Date.now(); n.state.lastSlot = null; if (n.state.status === 'done' && n.config.mode === 'schedule') n.state.status = 'waiting'; } engine.log(b, 'board', 'Board on', `Watching ${b.nodes.filter((n) => n.type === 'signal').length} signal(s) on ${engine.account(b.accountId).name}`); setTimeout(() => engine.runBoard(b).catch(() => {}), 50); }
+    if (status === 'on') { b.armedAt = Date.now(); for (const n of b.nodes) if (n.type === 'signal' && n.config.kind === 'webhook' && n.state) n.state.inbox = []; for (const n of b.nodes) if (n.type === 'trigger') { n.state ||= {}; n.state.armedAt = Date.now(); n.state.lastSlot = null; if (n.state.status === 'done' && n.config.mode === 'schedule') n.state.status = 'waiting'; } engine.log(b, 'board', 'Board on', `Watching ${b.nodes.filter((n) => n.type === 'signal').length} signal(s) on ${engine.account(b.accountId).name}`); setTimeout(() => engine.runBoard(b).catch(() => {}), 50); }
     else engine.log(b, 'board', 'Board off', 'Stopped watching');
   }
   app.delete('/api/boards/:id', wrap((req) => {
@@ -485,7 +519,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   app.post('/api/boards/:id/duplicate', wrap((req) => {
     const src = getBoard(req.params.id);
     const b = { ...structuredClone(src), id: uid('b_'), name: src.name + ' (copy)', status: 'off', createdAt: Date.now(), updatedAt: Date.now(), chat: [] };
-    for (const n of b.nodes) n.state = {};
+    // a copy gets its own webhook addresses: one alert must not fire both boards
+    for (const n of b.nodes) { n.state = {}; if (n.config?.kind === 'webhook') n.config.token = newToken(); }
     db.boards.push(b); store.save();
     return publicBoard(b);
   }));
@@ -514,7 +549,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     const b = getBoard(req.params.id);
     const src = b.nodes.find((n) => n.id === req.params.nid) || (() => { throw err('Block not found', 404); })();
     const n = { ...structuredClone(src), id: uid(src.type[0] + '_'), x: src.x + 40, y: src.y + 40, state: src.config.kind === 'webhook' ? {} : {} };
-    if (n.config.kind === 'webhook') n.config.token = uid() + uid();
+    if (n.config.kind === 'webhook') n.config.token = newToken();   // 128 random bits
     b.nodes.push(n);
     for (const e of b.edges.filter((x) => x.to === src.id && src.type !== 'signal')) b.edges.push({ id: 'e_' + e.from + '_' + n.id, from: e.from, to: n.id });
     touch(b);
@@ -661,6 +696,15 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     let reply = r.reply;
     let undoAt;
     if (r.changed) {
+      // a board that is On with real money is paused by a chat change: a person checks the new blocks and switches it
+      // back On (OWASP ASI09; the chat may have read posts written by others in the same thread)
+      const realIds = [b.accountId, ...b.nodes.filter((n) => n.type === 'action').map((n) => n.config.accountId)].filter(Boolean);
+      if (b.status === 'on' && realIds.some((id) => id !== 'paper' && db.accounts.some((a) => a.id === id))) {
+        setStatus(b, 'off');
+        r.status = undefined;
+        reply += '\n\nThis board trades real money, so I switched it Off while it changes: check the blocks, then switch it On again yourself.';
+        trace({ type: 'config', boardId: b.id, level: 'warn', source: 'chat', title: 'Board switched Off: the chat changed a real-money board', text: 'Switch it On again after checking the blocks' });
+      }
       // what really changed, written by the app (not by the AI), and a way back (OWASP ASI09, ASI08)
       const d = boardDiff(beforeNodes, b);
       const parts = [d.added.length ? `added ${d.added.join(', ')}` : '', d.removed.length ? `removed ${d.removed.join(', ')}` : '', d.changed.length ? `changed ${d.changed.map((c) => `${c.block} (${diffWords(c.changes)})`).join('; ')}` : ''].filter(Boolean);
@@ -729,9 +773,16 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     for (const b of db.boards) for (const n of b.nodes) {
       if (n.type === 'signal' && n.config.kind === 'webhook' && n.config.token && n.config.token.length === token.length && crypto.timingSafeEqual(Buffer.from(n.config.token), Buffer.from(token))) {
         n.state ||= {};
-        (n.state.inbox ||= []).push({ id: 'h' + now + Math.random().toString(36).slice(2, 6), text: text.slice(0, 4000) || '(empty)', at: now, author: 'webhook' });
-        n.state.inbox = n.state.inbox.slice(-20);
         found++;
+        // an alert received while the board is Off is not kept: it would trade, late, when the board is switched On
+        if (b.status !== 'on') { trace({ type: 'request', boardId: b.id, nodeId: n.id, level: 'warn', source: 'webhook', title: 'Webhook ignored: the board is Off', text: text.slice(0, 300), data: { from: req.ip, bytes: text.length } }); continue; }
+        // the same alert sent again within a minute (a replay, a retry) is counted once
+        const digest = crypto.createHash('sha256').update(text).digest('base64url').slice(0, 22);
+        n.state.hookDigests = (n.state.hookDigests || []).filter((d) => now - d.at < 60000);
+        if (n.state.hookDigests.some((d) => d.d === digest)) { trace({ type: 'request', boardId: b.id, nodeId: n.id, level: 'warn', source: 'webhook', title: 'Webhook ignored: same alert within a minute', text: text.slice(0, 300), data: { from: req.ip } }); continue; }
+        n.state.hookDigests = [...n.state.hookDigests, { d: digest, at: now }].slice(-50);
+        (n.state.inbox ||= []).push({ id: 'h' + now + crypto.randomBytes(4).toString('hex'), text: text.slice(0, 4000) || '(empty)', at: now, author: 'webhook' });
+        n.state.inbox = n.state.inbox.slice(-20);
         trace({ type: 'request', boardId: b.id, nodeId: n.id, level: 'info', source: 'webhook', title: 'Webhook received', text: text.slice(0, 300), data: { from: req.ip, bytes: text.length, boardOn: b.status === 'on' } });
         if (b.status === 'on') setTimeout(() => engine.runBoard(b).then(() => store.save()).catch(() => {}), 10);
       }

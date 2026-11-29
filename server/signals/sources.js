@@ -36,7 +36,8 @@ export async function xItems(cfg, st, ctx) {
   for (const s of order) {
     if (s === 'xapi' && src.bearerToken) return xOfficial(handle, cfg, st, ctx, src.bearerToken);
     if (s === 'twitterapiio' && src.twitterapiKey) return xTwitterApiIo(handle, cfg, st, ctx, src.twitterapiKey);
-    if (s === 'rss' && src.rssTemplate) return feedItems(src.rssTemplate.replace('{handle}', encodeURIComponent(handle)), ctx, '@' + handle);
+    // the RSS address is typed by the user (Settings): it goes through the SSRF guard like a feed block
+    if (s === 'rss' && src.rssTemplate) return feedItems(src.rssTemplate.replace('{handle}', encodeURIComponent(handle)), { ...ctx, fetch: ctx.blockFetch || ctx.fetch }, '@' + handle);
   }
   throw new SourceError('Reading X needs a source: an X API bearer token or a twitterapi.io key (Settings → Data sources)');
 }

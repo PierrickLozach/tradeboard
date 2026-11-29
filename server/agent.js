@@ -144,13 +144,34 @@ Current board: ${boardForAI(board)}`;
       const old = oldById.get(n.id);
       // the saved notification address and webhook token come back unchanged
       if (c.url === KEPT_URL) c.url = old?.config?.kind === 'notify' ? old.config.url : '';
-      if (old?.config?.kind === 'webhook' && (c.kind ?? old.config.kind) === 'webhook' && !c.token) c.token = old.config.token;
+      // the AI never chooses a webhook token (OWASP LLM05/ASI02): a known token would let its author send trade calls.
+      // An existing webhook keeps its token; a new one gets a random token from normalizeSignal
+      if ('token' in c) delete c.token;
+      if (old?.config?.kind === 'webhook' && (c.kind ?? old.config.kind) === 'webhook') c.token = old.config.token;
+      // whose posts are followed: an account or channel the user did not write is refused (OWASP ASI01, LLM01)
+      if (n.type === 'signal' || old?.type === 'signal') {
+        const norm = (h) => String(h || '').trim().toLowerCase().replace(/^@|^https?:\/\/(www\.)?(x|twitter|instagram)\.com\/|^https?:\/\/t\.me\/(s\/)?/g, '').replace(/[/?#].*$/, '');
+        const known = new Set([old?.config?.handle, ...(old?.config?.handles || []), old?.config?.channel].filter(Boolean).map(norm));
+        // written by the user in this message or an earlier one of this chat (never text from posts or from the AI)
+        const typed = [said, ...board.chat.filter((m) => m.role === 'user').slice(-16).map((m) => String(m.text || '').toLowerCase())].join('\n');
+        const keep = (h) => !h || known.has(norm(h)) || typed.includes(norm(h));
+        for (const k of ['handle', 'channel']) {
+          if (typeof c[k] === 'string' && !keep(c[k])) { result.refused.push(`I did not follow ${c[k]}: write that account in your message if you want it.`); if (old?.config?.[k]) c[k] = old.config[k]; else delete c[k]; }
+        }
+        if (Array.isArray(c.handles)) {
+          const bad = c.handles.filter((h) => !keep(h));
+          if (bad.length) { result.refused.push(`I did not follow ${bad.join(', ')}: write those accounts in your message if you want them.`); c.handles = c.handles.filter(keep); }
+        }
+      }
       // an address the user did not write (OWASP ASI01/ASI02, ATLAS AML.T0086 exfiltration through a tool)
       if (typeof c.url === 'string' && c.url && c.url !== old?.config?.url) {
         const h = hostOf(c.url);
         if (!h || !said.includes(h.replace(/^www\./, ''))) { result.refused.push(`I did not set the address ${h || c.url}: give it in your message if you want it.`); c.url = old?.config?.url || ''; }
       }
       // a real-money account the user did not name (OWASP ASI03)
+      // an action pinned to an account keeps it unless the user names another: clearing it would fall back to the
+      // board's account, which may be real money
+      if (old?.config?.accountId && !c.accountId && n.type === 'action') c.accountId = /\bpaper\b/.test(said) ? 'paper' : old.config.accountId;
       if (c.accountId && c.accountId !== 'paper' && c.accountId !== old?.config?.accountId) {
         const a = engine.db.accounts.find((x) => x.id === c.accountId);
         const words = a ? [a.name, a.platform, a.config?.exchange].filter(Boolean).map((w) => String(w).toLowerCase()) : [];
@@ -173,7 +194,8 @@ Current board: ${boardForAI(board)}`;
   if (out.status === 'off') result.status = 'off';
   if (out.status === 'on') {
     // switching on: only when the user asks in this message, and never for real money (OWASP ASI09: a person decides)
-    const asked = /\b(turn|switch|set|put|get|start|go|run|activate|enable|launch|begin|on)\b/i.test(text) && /\b(on|start|starting|run|running|activate|enable|launch|live|go)\b/i.test(text);
+    // a request to switch it on, not any sentence with "on" in it ("go long on BTC" is not)
+    const asked = /\b(turn|switch|set|put|get)\s+(it|this|the board|this board|them|everything)?\s*on\b|\b(start|activate|enable|launch)\s+(it|this|the board|this board|trading|now|running)\b|\b(start|activate|enable|launch) it\b|\brun (it|this|the board)\b|\bgo live\b|^\s*(start|on|go)\s*[.!]?\s*$/i.test(text);
     const accts = [board.accountId, ...board.nodes.filter((n) => n.type === 'action').map((n) => n.config.accountId)].filter(Boolean);
     const real = accts.some((id) => id !== 'paper' && engine.db.accounts.some((a) => a.id === id));
     if (!asked) result.refused.push('I left the board Off: say “switch it on” when you want it to run.');

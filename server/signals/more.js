@@ -121,7 +121,7 @@ export async function instagramItems(c, st, ctx) {
       const edges = j.data?.user?.edge_owner_to_timeline_media?.edges || [];
       for (const { node: n } of edges) out.push({ id: 'ig' + n.id, text: n.edge_media_to_caption?.edges?.[0]?.node?.text || '(no caption)', at: (n.taken_at_timestamp || 0) * 1000 || null, url: `https://www.instagram.com/p/${n.shortcode}/`, author: '@' + h });
     } else if (ctx.instagram?.rssTemplate) {
-      out.push(...(await feedItems(ctx.instagram.rssTemplate.replace('{handle}', encodeURIComponent(h)), ctx, '@' + h)));
+      out.push(...(await feedItems(ctx.instagram.rssTemplate.replace('{handle}', encodeURIComponent(h)), { ...ctx, fetch: ctx.blockFetch || ctx.fetch }, '@' + h)));
     } else throw new Error('Reading Instagram needs your Instagram session or an RSS bridge (Settings → Data sources)');
   }
   return out.sort((a, b) => (b.at || 0) - (a.at || 0));

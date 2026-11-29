@@ -34,17 +34,22 @@ export class Engine {
   }
   static READS_MAX = 20000;
   // AI reads of posts in the last hour (not counted in backtests, which read each post once and keep it)
-  aiBudget() {
+  // webhook alerts have a budget of their own (a quarter of it): anyone holding one webhook address cannot use up
+  // the reads every other board needs (OWASP LLM10, ASI08)
+  aiBudget(kind) {
     if (this.dryRun) return;
-    const max = Number(this.settings.maxAiReadsPerHour ?? 300);
-    if (!(max > 0)) return;
+    const all = Number(this.settings.maxAiReadsPerHour ?? 300);
+    if (!(all > 0)) return;
+    const hook = kind === 'webhook';
+    const max = hook ? Math.max(10, Math.round(all / 4)) : all;
     const now = Date.now();
-    this.aiTimes = (this.aiTimes || []).filter((t) => now - t < 3600000);
-    if (this.aiTimes.length >= max) {
+    const k = hook ? 'aiTimesHook' : 'aiTimes';
+    const list = this[k] = (this[k] || []).filter((t) => now - t < 3600000);
+    if (list.length >= max) {
       if (!this.aiCapLogged || now - this.aiCapLogged > 600000) { this.aiCapLogged = now; trace({ type: 'ai', level: 'error', title: 'AI budget reached: posts are not read', text: `${max} AI reads in the last hour (Settings → Safety). New posts wait until the hour has passed.`, data: { limit: max } }); }
-      throw new Error(`AI budget reached (${max} reads an hour, Settings → Safety): the post was not read`);
+      throw new Error(`AI budget reached (${max} reads an hour${hook ? ' for webhook alerts' : ''}, Settings → Safety): the post was not read`);
     }
-    this.aiTimes.push(now);
+    list.push(now);
   }
   // addresses written in blocks (feed URLs, notification webhooks) go through the SSRF guard
   blockFetch() { return guardedFetch(tracedFetch(this.fetch), { allowPrivate: () => this.settings.allowPrivateUrls === true }); }
@@ -117,12 +122,12 @@ export class Engine {
 
   async judge(statement, item) {
     const key = this.judgeKey(statement, item);
-    const steer = steering(item.text) || steering(item.context);
+    const steer = steering(item.text) || steering(item.context) || steering(item.author);
     if (steer) { const v = { match: false, reason: `Not read: the post tries to give the AI instructions (“${steer}”)`, steering: true }; trace({ type: 'ai', level: 'warn', title: 'Post looks like a prompt injection: ignored', text: v.reason, data: { purpose: 'statement', statement, post: aiPost(item), steering: steer } }); return v; }
     if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `AI: ${v.match ? 'the post says it' : 'the post does not say it'}${bt ? '' : ' (already read)'}`, text: v.reason, data: { purpose: 'statement', statement, post: aiPost(item), cached: true, verdict: v, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading posts needs an AI provider (Settings → AI providers)');
-    if (traceContext().source !== 'backtest') this.aiBudget();
+    if (traceContext().source !== 'backtest') this.aiBudget(item.author === 'webhook' ? 'webhook' : undefined);
     const prompt = judgePrompt(statement, item);
     const t0 = Date.now();
     let r;
@@ -138,12 +143,12 @@ export class Engine {
   // An AI reads one post and returns the trade calls in it (cached per post)
   async extract(item, cfg = {}) {
     const key = this.callsKey(item, cfg);
-    const steer = steering(item.text) || steering(item.context);
+    const steer = steering(item.text) || steering(item.context) || steering(item.author);
     if (steer) { const v = { calls: [], reason: `Not followed: the post tries to give the AI instructions (“${steer}”)`, steering: true }; trace({ type: 'ai', level: 'warn', title: 'Post looks like a prompt injection: ignored', text: v.reason, data: { purpose: 'calls', post: aiPost(item), steering: steer } }); return v; }
     if (this.verdicts.has(key)) { const v = this.verdicts.get(key); const bt = traceContext().source === 'backtest'; trace({ type: 'ai', level: bt ? 'info' : 'debug', title: `${v.calls.length ? `AI found ${v.calls.length} trade call${v.calls.length > 1 ? 's' : ''}` : 'AI: no trade call'}${bt ? '' : ' (already read)'}`, text: v.calls.length ? v.calls.map(describeCall).join(' + ') : v.reason, data: { purpose: 'calls', post: aiPost(item), cached: true, kept: v.calls, reason: v.reason, ...(this.aiMeta.get(key) || {}) } }); return v; }
     const p = this.provider(this.settings.judgeProviderId);
     if (!p) throw new Error('Reading trade calls needs an AI provider (Settings → AI providers)');
-    if (traceContext().source !== 'backtest') this.aiBudget();
+    if (traceContext().source !== 'backtest') this.aiBudget(cfg.kind);
     let j, r;
     const prompt = callsPrompt(item, cfg);
     const t0 = Date.now();
@@ -179,8 +184,9 @@ export class Engine {
     return withTrace({ boardId: board.id, run, nodeId: undefined, source: opts.test ? 'test' : traceContext().source }, () => this.#runBoard(board, opts, run));
   }
   async #runBoard(board, { test = false } = {}, run) {
-    if (this.busy.has(board.id) && !test) return null;
-    this.busy.add(board.id);
+    // one real run of a board at a time; a test run neither waits for it nor releases it (two real runs could
+    // both see "not long yet" and open two positions)
+    if (!test) { if (this.busy.has(board.id)) return null; this.busy.add(board.id); }
     const now = this.now();
     const t0 = Date.now();
     const report = { at: now, signals: [], triggers: [], actions: [] };
@@ -241,7 +247,7 @@ export class Engine {
       const errors = report.signals.some((x) => x.error);
       if (fired || report.actions.length || errors || test) trace({ type: 'run', level: fired || report.actions.length || errors ? 'info' : 'debug', title: test ? 'Test run' : `Run: ${fired ? `${fired} trigger${fired > 1 ? 's' : ''} fired` : 'nothing to do'}`, text: `${checked} signal${checked === 1 ? '' : 's'} checked${report.signals.filter((x) => x.error).length ? `, ${report.signals.filter((x) => x.error).length} with an error` : ''}, ${report.actions.length} action${report.actions.length === 1 ? '' : 's'} run`, ms: Date.now() - t0, data: { signals: report.signals.map((x) => ({ block: x.title, value: !!x.value, detail: x.detail, error: x.error })), triggers: report.triggers.map((x) => ({ block: x.title, fired: x.fire, status: x.status })), actions: report.actions.map((x) => ({ id: x?.id, ok: x?.ok, error: x?.error, skipped: x?.skipped })) } });
       return report;
-    } finally { this.busy.delete(board.id); }
+    } finally { if (!test) this.busy.delete(board.id); }
   }
 
   evalTrigger(t, inputs, now, test = false) {
@@ -306,6 +312,8 @@ export class Engine {
       if (live && !this.settings.liveTrading) throw new Blocked(`Live trading is off (Settings → Safety). Nothing was sent to ${acct.name}.`);
       if (c.kind === 'close') {
         const open = this.db.positions.filter((p) => p.status === 'open' && p.boardId === board.id && p.asset.symbol === asset.symbol && (c.side === 'any' || p.side === c.side));
+        // a real account: the board only closes what it opened itself, never a position you opened elsewhere
+        if (!open.length && live) throw new Skipped(`This board has no open ${asset.symbol} position on ${acct.name}: nothing was closed (it never closes positions it did not open)`);
         if (!open.length) { const f = await broker.close({ asset, side: c.side === 'any' ? undefined : c.side }); this.log(board, 'close', a.title, `Closed ${f.qty} ${asset.symbol} at ${f.price ?? 'market'}`, { nodeId: a.id, fill: f }); return { id: a.id, ok: true, fill: f }; }
         for (const p of open) await this.closePosition(p, 'Close action', c.fraction / 100);
         return { id: a.id, ok: true };
@@ -316,6 +324,11 @@ export class Engine {
         const heldQty = held.reduce((q, p) => q + p.qty, 0);
         // "all" sells everything; a % sells that share of what this account holds; dollars sell that much
         const qty = c.amount.type === 'all' ? undefined : c.amount.type === 'pct' ? (heldQty * c.amount.value) / 100 : c.amount.value / price;
+        // a share of nothing is nothing: 0 never becomes "sell everything"; on a real account the board sells only what it
+        // bought (OWASP A10, ASI10)
+        if (qty !== undefined && !(qty > 0)) throw new Skipped(`Nothing to sell: this board holds no ${asset.symbol} on ${acct.name}`);
+        if (live && !held.length) throw new Skipped(`This board holds no ${asset.symbol} on ${acct.name}: nothing was sold (it never sells what you bought elsewhere)`);
+        if (live && qty !== undefined && qty > heldQty * (1 + 1e-6)) throw new Skipped(`This board holds ${fmtQty(heldQty)} ${asset.symbol} on ${acct.name}: it does not sell more than that`);
         this.guardLive(live, qty ? qty * price : heldQty * price, 1);
         if (qty === undefined && held.length) { for (const p of held) await this.closePosition(p, 'Sell action', 1); st.result = `Sold all ${asset.symbol}`; return { id: a.id, ok: true }; }
         const f = await broker.close({ asset, side: 'long', qty });
@@ -351,6 +364,9 @@ export class Engine {
     if (!(max > 0)) return;
     const since = this.now() - 3600000;
     const n = this.db.positions.filter((p) => p.boardId === board.id && (p.openedAt || 0) > since).length + (this.db.options || []).filter((p) => p.boardId === board.id && (p.openedAt || 0) > since).length;
+    // all boards together: at most 5 times the per-board limit of real positions an hour (no board is switched Off)
+    const liveAll = this.db.positions.filter((p) => p.live && (p.openedAt || 0) > since).length;
+    if (liveAll >= max * 5) throw new Blocked(`Safety stop: ${liveAll} real positions opened in the last hour by all boards together (limit ${max * 5}, 5 × Settings → Safety)`);
     if (n < max) return;
     board.status = 'off';
     this.log(board, 'error', 'Safety stop', `${n} positions opened in the last hour (limit ${max}, Settings → Safety): the board was switched Off. Check it, then switch it On again.`);
@@ -529,6 +545,7 @@ export class Engine {
     let qty = c.amount.type === 'contracts' ? c.amount.value : Math.floor((c.amount.value / per) / step) * step;
     qty = Math.round(qty * 10) / 10;
     if (!(qty > 0)) throw new Skipped(`$${c.amount.value} is less than one contract of ${contract.id} ($${per.toFixed(2)})`);
+    this.circuitBreaker(board);   // options count like any other position (OWASP ASI08)
     this.guardLive(broker.live, qty * per, 1);
     const f = await broker.openOption({ underlying, contract, qty });
     const entry = f.price || price;

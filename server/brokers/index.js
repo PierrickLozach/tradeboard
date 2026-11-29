@@ -14,6 +14,17 @@ const MARGIN_IN_PARAMS = ['blofin', 'okx', 'bitget', 'bingx', 'htx', 'kucoinfutu
 const POPULAR = ['binance', 'binanceusdm', 'bybit', 'okx', 'blofin', 'coinbase', 'coinbaseinternational', 'kraken', 'krakenfutures', 'kucoin', 'kucoinfutures', 'bitget', 'hyperliquid', 'gate', 'mexc', 'bingx', 'htx', 'bitmex', 'deribit', 'bitfinex', 'bitstamp', 'gemini', 'cryptocom', 'phemex', 'woo', 'bitmart', 'apex', 'paradex'];
 const CRED_LABELS = { apiKey: 'API key', secret: 'API secret', password: 'Passphrase', uid: 'User ID', walletAddress: 'Wallet address', privateKey: 'Private key (API wallet)', login: 'Login', twofa: '2FA secret', token: 'Token', accountId: 'Account ID' };
 
+// close({qty}): undefined means "everything"; any other value must be a positive number. A 0 or NaN that came from a
+// calculation ("sell 25% of nothing") must never turn into "sell everything" (OWASP A10)
+export function closeQty(qty) {
+  if (qty === undefined || qty === null) return undefined;
+  const q = Number(qty);
+  if (!(q > 0) || !Number.isFinite(q)) throw new BrokerError(`Nothing to close (quantity ${qty})`);
+  return q;
+}
+// a ccxt error after which the order may or may not have reached the exchange (timeout, connection lost)
+const ambiguous = (e) => e instanceof ccxt.NetworkError || (e instanceof ccxt.BaseError && !(e instanceof ccxt.ExchangeError));
+
 export function ccxtExchanges() {
   const list = ccxt.exchanges.map((id) => {
     let name = id, creds = {}, sandbox = false, futures = false;
@@ -114,6 +125,7 @@ export class PaperBroker {
     return { orderId: 'paper-' + Date.now().toString(36), symbol: asset.symbol, side, qty, price, notional: round(qty * price, 2), fee: round(fee, 4), nativeStops: false };
   }
   async close({ asset, side, qty, price: given }) {
+    qty = closeQty(qty);
     const p = this.s.positions.find((x) => x.asset.symbol === asset.symbol && (!side || x.side === side));
     if (!p) throw new BrokerError(`No open ${side || ''} paper position on ${asset.symbol}`);
     const price = given ?? (await this.market.price(asset)).price;
@@ -179,6 +191,15 @@ export class CcxtBroker {
     if (!sym) throw new BrokerError(`${b} ${deriv ? 'futures' : 'spot'} market not found on ${this.cfg.exchange}`);
     return this.ex.markets[sym];
   }
+  // contracts (derivatives) or coins (spot) held on this market, for the side of an order
+  async #held(m, side) {
+    if (m.contract) {
+      const list = await this.ex.fetchPositions([m.symbol]);
+      return list.filter((p) => p.symbol === m.symbol && (!side || p.side === side)).reduce((q, p) => q + Math.abs(p.contracts || 0), 0);
+    }
+    const bal = await this.ex.fetchBalance();
+    return Number(bal.total?.[m.base] || 0);
+  }
   async #hasNoSpot() {
     if (!this.ex.markets) await this.ex.loadMarkets();
     return !Object.values(this.ex.markets).some((x) => x.spot);
@@ -221,11 +242,27 @@ export class CcxtBroker {
     const attach = {};
     if (stopLossPrice) attach.stopLoss = { triggerPrice: Number(this.ex.priceToPrecision(m.symbol, stopLossPrice)) };
     if (takeProfitPrice) attach.takeProfit = { triggerPrice: Number(this.ex.priceToPrecision(m.symbol, takeProfitPrice)) };
+    // what is held before the order: after a timeout, the order is looked for instead of being sent again (OWASP A10, ASI08)
+    const before = await this.#held(m, side).catch(() => null);
+    const once = async (extra) => {
+      try { return await this.ex.createOrder(m.symbol, 'market', orderSide, amount, undefined, { ...params, ...extra }); }
+      catch (e) {
+        if (!ambiguous(e)) throw e;
+        await new Promise((r) => setTimeout(r, this.confirmDelayMs ?? 2000));
+        const after = before === null ? null : await this.#held(m, side).catch(() => null);
+        const got = after === null ? 0 : after - before;
+        if (got >= amount * 0.5) { notes.push(`the exchange did not answer (${short(e)}), the position was found on it`); return { id: null, filled: got, average: null, found: true }; }
+        throw new BrokerError(`${short(e)}: the order was not confirmed and was NOT sent again. Check your positions on ${this.ex.name || this.cfg.exchange}`);
+      }
+    };
     if (m.contract && Object.keys(attach).length) {
-      try { order = await this.ex.createOrder(m.symbol, 'market', orderSide, amount, undefined, { ...params, ...attach }); nativeStops = true; }
-      catch (e) { if (/insufficient|balance|margin is not enough/i.test(e.message)) throw new BrokerError(short(e)); notes.push('attached stops refused: ' + short(e)); }
+      try { order = await once(attach); nativeStops = !order.found; }
+      catch (e) {
+        if (e instanceof BrokerError || /insufficient|balance|margin is not enough/i.test(e.message)) throw e instanceof BrokerError ? e : new BrokerError(short(e));
+        notes.push('attached stops refused: ' + short(e));
+      }
     }
-    if (!order) order = await this.ex.createOrder(m.symbol, 'market', orderSide, amount, undefined, params);
+    if (!order) order = await once({});
     // separate reduce-only stop orders when they could not be attached
     if (m.contract && !nativeStops && stopLossPrice) {
       try {
@@ -237,13 +274,14 @@ export class CcxtBroker {
     return { orderId: order.id, symbol: m.symbol, side, qty: (order.filled || amount) * (m.contractSize || 1), contracts: order.filled || amount, price: fill, notional: round(notional, 2), nativeStops, notes: [...pre, ...notes] };
   }
   async close({ asset, side, qty }) {
+    qty = closeQty(qty);
     const deriv = side === 'short' || this.cfg.defaultType !== 'margin';
     let m;
     try { m = await this.#m(asset, true); } catch { m = null; }
     if (m?.contract) {
       const pos = (await this.ex.fetchPositions([m.symbol]).catch(() => [])).find((p) => Math.abs(p.contracts || 0) > 0 && (!side || p.side === side));
       if (!pos) throw new BrokerError(`No open ${side || ''} position on ${m.symbol}`);
-      const contracts = qty ? Math.min(Math.abs(pos.contracts), qty / (m.contractSize || 1)) : Math.abs(pos.contracts);
+      const contracts = qty !== undefined ? Math.min(Math.abs(pos.contracts), qty / (m.contractSize || 1)) : Math.abs(pos.contracts);
       const o = await this.ex.createOrder(m.symbol, 'market', pos.side === 'short' ? 'buy' : 'sell', Number(this.ex.amountToPrecision(m.symbol, contracts)), undefined, { reduceOnly: true, ...(MARGIN_IN_PARAMS.includes(this.cfg.exchange) ? { marginMode: pos.marginMode || this.cfg.marginMode || 'isolated' } : {}) });
       return { orderId: o.id, symbol: m.symbol, side: pos.side, qty: contracts * (m.contractSize || 1), price: o.average || o.price || pos.markPrice, pnl: pos.unrealizedPnl != null ? pos.unrealizedPnl * (contracts / Math.abs(pos.contracts)) : null };
     }
@@ -251,7 +289,7 @@ export class CcxtBroker {
     const sm = await this.#m(asset, false);
     const bal = await this.ex.fetchBalance();
     const have = bal.free?.[sm.base] || 0;
-    const amount = Number(this.ex.amountToPrecision(sm.symbol, qty ? Math.min(qty, have) : have));
+    const amount = Number(this.ex.amountToPrecision(sm.symbol, qty !== undefined ? Math.min(qty, have) : have));
     if (!(amount > 0)) throw new BrokerError(`No ${sm.base} to sell`);
     const o = await this.ex.createOrder(sm.symbol, 'market', 'sell', amount);
     return { orderId: o.id, symbol: sm.symbol, side: 'long', qty: amount, price: o.average || o.price };
@@ -348,7 +386,8 @@ export class AlpacaBroker {
     return { orderId: j.id, symbol: o.symbol, side, qty: Number(j.qty || j.filled_qty || usd / price), price: Number(j.filled_avg_price) || price, notional: usd, nativeStops };
   }
   async close({ asset, qty }) {
-    const q = qty ? `?qty=${qty}` : '';
+    qty = closeQty(qty);
+    const q = qty !== undefined ? `?qty=${qty}` : '';
     const j = need(await request(`${this.base}/v2/positions/${encodeURIComponent(this.sym(asset).replace('/', ''))}${q}`, { method: 'DELETE', headers: this.h, fetchImpl: this.f }), 'Alpaca close');
     return { orderId: j.id, symbol: this.sym(asset), qty: Number(j.qty), price: Number(j.filled_avg_price) || null };
   }
@@ -411,8 +450,10 @@ export class OandaBroker {
     return { orderId: fill.id || j.lastTransactionID, symbol: instr, side, qty: Math.abs(units), price: Number(fill.price) || px, notional: usd * leverage, nativeStops: !!(stopLossPrice || takeProfitPrice) };
   }
   async close({ asset, side, qty }) {
+    qty = closeQty(qty);
+    if (qty !== undefined && Math.floor(qty) < 1) throw new BrokerError(`Nothing to close (${qty} units)`);
     const instr = this.instr(asset);
-    const body = side === 'short' ? { shortUnits: qty ? String(Math.floor(qty)) : 'ALL' } : { longUnits: qty ? String(Math.floor(qty)) : 'ALL' };
+    const body = side === 'short' ? { shortUnits: qty !== undefined ? String(Math.floor(qty)) : 'ALL' } : { longUnits: qty !== undefined ? String(Math.floor(qty)) : 'ALL' };
     const j = need(await request(`${this.base}/v3/accounts/${this.acc}/positions/${instr}/close`, { method: 'PUT', headers: this.h, body, fetchImpl: this.f }), 'OANDA close');
     const t = j.longOrderFillTransaction || j.shortOrderFillTransaction || {};
     return { orderId: t.id, symbol: instr, side, qty: Math.abs(Number(t.units || 0)), price: Number(t.price) || null, pnl: Number(t.pl) || null };
@@ -483,7 +524,8 @@ export class IbkrBroker {
     const conid = await this.conid(asset);
     const pos = (await this.positions()).find((p) => p.conid === conid);
     if (!pos) throw new BrokerError(`No IBKR position on ${asset.symbol}`);
-    const q = Math.min(pos.qty, qty || pos.qty);
+    qty = closeQty(qty);
+    const q = Math.min(pos.qty, qty ?? pos.qty);
     const o = await this.#place([{ acctId: this.acc, conid, orderType: 'MKT', side: pos.side === 'short' ? 'BUY' : 'SELL', quantity: Math.floor(q), tif: 'DAY' }]);
     void side;
     return { orderId: o?.order_id, symbol: asset.symbol, side: pos.side, qty: q, price: pos.mark };

@@ -13,12 +13,47 @@ import { Agent } from 'undici';
 export class UrlBlocked extends Error { constructor(m) { super(m); this.name = 'UrlBlocked'; this.blocked = true; this.status = 400; } }
 
 const v4 = (ip) => ip.split('.').map(Number);
+// an IPv6 address as 8 numbers (any notation: ::, embedded dotted IPv4, leading zeros), or null
+export function ipv6Words(a) {
+  if (!net.isIPv6(a)) return null;
+  let s = a;
+  const dotted = s.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (dotted) { const [p, q, r, t] = v4(dotted[1]); s = s.slice(0, -dotted[1].length) + ((p << 8) | q).toString(16) + ':' + ((r << 8) | t).toString(16); }
+  const [head, tail] = s.includes('::') ? s.split('::') : [s, null];
+  const h = head ? head.split(':') : [];
+  const t = tail === null ? [] : (tail ? tail.split(':') : []);
+  const fill = tail === null ? [] : Array(8 - h.length - t.length).fill('0');
+  const words = [...h, ...fill, ...t].map((x) => parseInt(x, 16));
+  return words.length === 8 && words.every((w) => w >= 0 && w <= 0xffff) ? words : null;
+}
+const wordsToV4 = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+// the IPv4 address an IPv6 address carries, if any: IPv4-mapped ::ffff:0:0/96 (also written ::ffff:7f00:1, which is
+// how URL parsers rewrite [::ffff:127.0.0.1]), IPv4-compatible ::/96, SIIT ::ffff:0:0:0/96, NAT64 64:ff9b::/96 and
+// 64:ff9b:1::/48, 6to4 2002::/16, Teredo 2001:0::/32 (client address inverted)
+export function embeddedV4(a) {
+  const w = ipv6Words(a);
+  if (!w) return null;
+  const zero = (from, to) => w.slice(from, to).every((x) => x === 0);
+  if (zero(0, 5) && w[5] === 0xffff) return wordsToV4(w[6], w[7]);
+  if (zero(0, 4) && w[4] === 0xffff && w[5] === 0) return wordsToV4(w[6], w[7]);
+  if (zero(0, 6) && (w[6] || w[7] > 1)) return wordsToV4(w[6], w[7]);
+  if (w[0] === 0x64 && w[1] === 0xff9b && (zero(2, 6) || w[2] === 1)) return wordsToV4(w[6], w[7]);
+  if (w[0] === 0x2002) return wordsToV4(w[1], w[2]);
+  if (w[0] === 0x2001 && w[1] === 0) return wordsToV4(w[6] ^ 0xffff, w[7] ^ 0xffff);
+  return null;
+}
 // 'always': never reachable from a block; 'private': only when allowed
 export function classifyIp(ip) {
   if (!ip) return 'always';
-  let a = ip.toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '');
-  const mapped = a.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/) || a.match(/^::(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) a = mapped[1];
+  let a = String(ip).toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '');
+  if (net.isIPv6(a)) {
+    const inner = embeddedV4(a);
+    if (inner) {
+      const k = classifyIp(inner);
+      // an IPv6 form of a public IPv4 address is still a translation address: only with the local-network switch
+      return k === 'public' ? 'private' : k;
+    }
+  }
   if (net.isIPv4(a)) {
     const [p, q] = v4(a);
     if (p === 169 && q === 254) return 'always';                 // link-local, cloud metadata (169.254.169.254)
@@ -31,13 +66,18 @@ export function classifyIp(ip) {
     return 'public';
   }
   if (net.isIPv6(a)) {
-    if (a === '::' ) return 'always';
-    if (a === '::1') return 'private';
-    if (/^fe[89ab]/.test(a)) return 'always';                     // link-local
-    if (/^fd00:ec2::254$/.test(a)) return 'always';               // AWS metadata over IPv6
-    if (/^ff/.test(a)) return 'always';                           // multicast
-    if (/^f[cd]/.test(a)) return 'private';                       // unique local
-    if (/^(64:ff9b|2001:db8|2002:)/.test(a)) return 'private';
+    const w = ipv6Words(a);
+    if (!w) return 'always';
+    if (w.every((x) => x === 0)) return 'always';                 // ::
+    if (w.slice(0, 7).every((x) => x === 0) && w[7] === 1) return 'private'; // ::1 in any notation
+    if ((w[0] & 0xffc0) === 0xfe80) return 'always';              // link-local fe80::/10
+    if (w[0] === 0xfd00 && w[1] === 0x0ec2 && w.slice(2, 7).every((x) => x === 0) && w[7] === 0x254) return 'always'; // AWS metadata over IPv6
+    if ((w[0] & 0xff00) === 0xff00) return 'always';              // multicast
+    if ((w[0] & 0xfe00) === 0xfc00) return 'private';             // unique local fc00::/7
+    if ((w[0] & 0xffc0) === 0xfec0) return 'always';              // deprecated site-local
+    if (w[0] === 0x2001 && w[1] === 0x0db8) return 'private';     // documentation
+    if (w[0] === 0x0100 && w.slice(1, 4).every((x) => x === 0)) return 'always'; // discard-only 100::/64
+    if (w[0] === 0 ) return 'always';                             // anything else in ::/16 is reserved
     return 'public';
   }
   return 'always';

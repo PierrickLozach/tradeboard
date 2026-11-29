@@ -3,7 +3,7 @@ import { parseUrl } from './urlguard.js';
 import { uid } from './store.js';
 import crypto from 'node:crypto';
 // 128 random bits, lowercase letters and digits (fits the token check)
-const newToken = () => BigInt('0x' + crypto.randomBytes(16).toString('hex')).toString(36).padStart(25, '0');
+export const newToken = () => BigInt('0x' + crypto.randomBytes(16).toString('hex')).toString(36).padStart(25, '0');
 import { SIGNAL_KINDS } from './signals/index.js';
 import { resolveAsset } from './market/index.js';
 import { COMMODITIES, INDEXES } from './catalog.js';

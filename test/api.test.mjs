@@ -120,7 +120,17 @@ test('webhook URL fires the signal; unknown tokens are refused', async () => {
   assert.match(s.config.token, /^[a-z0-9]{12,40}$/);
   let r = await fetch(`${base}/hooks/${s.config.token}`, { method: 'POST', body: 'BUY BTC', headers: { 'content-type': 'text/plain', origin: 'https://www.tradingview.com' } });
   assert.equal(r.status, 200);
+  // the board is Off: the alert is not kept (it would trade late, when the board is switched On)
+  assert.ok(!(app.store.data.boards.find((x) => x.id === b.id).nodes[0].state?.inbox || []).length);
+  app.store.data.boards.find((x) => x.id === b.id).status = 'on';
+  r = await fetch(`${base}/hooks/${s.config.token}`, { method: 'POST', body: 'BUY BTC', headers: { 'content-type': 'text/plain', origin: 'https://www.tradingview.com' } });
+  assert.equal(r.status, 200);
   assert.equal(app.store.data.boards.find((x) => x.id === b.id).nodes[0].state.inbox[0].text, 'BUY BTC');
+  // the same alert again within a minute is counted once
+  r = await fetch(`${base}/hooks/${s.config.token}`, { method: 'POST', body: 'BUY BTC', headers: { 'content-type': 'text/plain' } });
+  assert.equal(r.status, 200);
+  assert.equal(app.store.data.boards.find((x) => x.id === b.id).nodes[0].state.inbox.length, 1);
+  app.store.data.boards.find((x) => x.id === b.id).status = 'off';
   r = await fetch(`${base}/hooks/wrongtoken123456`, { method: 'POST', body: 'x' });
   assert.equal(r.status, 404);
 });
