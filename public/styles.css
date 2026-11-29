@@ -692,3 +692,9 @@ select.inline-select:not([multiple]) { padding: 1px 20px 1px 7px; border-radius:
 .app.at-home #board-name, .app.at-home #account-btn, .app.at-home #run-btn { visibility: hidden; }
 
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* offline: the last data this browser saw, shown read-only (server/offline.js) */
+.offline-bar { position: sticky; top: 0; z-index: 50; padding: 7px 14px; text-align: center; font-size: 13px;
+  background: #fff4d6; color: #5c4300; border-bottom: 1px solid #ebd08a; }
+[data-theme="dark"] .offline-bar { background: #3a2f12; color: #ffe2a0; border-color: #5b4a1f; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .offline-bar { background: #3a2f12; color: #ffe2a0; border-color: #5b4a1f; } }

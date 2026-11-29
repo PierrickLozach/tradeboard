@@ -224,7 +224,7 @@ function safetyTab(body, S, refresh) {
     <p class="hint muted">Limits apply to real-money accounts. Nothing here is financial advice; leverage can lose the whole margin.</p>
     <div class="row-btns"><button class="btn primary" data-save>Save</button>${S.state.session?.passwordRequired ? '<button class="btn" data-logout title="Ends the session in every browser">Sign out everywhere</button>' : ''}</div>`;
   body.onclick = async (e) => {
-    if (e.target.closest('[data-logout]')) { await api('/api/logout', { method: 'POST' }); location.reload(); return; }
+    if (e.target.closest('[data-logout]')) { await api('/api/logout', { method: 'POST' }); navigator.serviceWorker?.controller?.postMessage({ type: 'forget-data' }); await caches.delete('tb-data').catch(() => {}); location.reload(); return; }
     if (!e.target.closest('[data-save]')) return;
     const v = formValues(body);
     if (v.liveTrading && !s.liveTrading && !(await confirmBox('Allow real orders?', 'Boards on real-money accounts will place real orders when they fire, with the limits set here.', 'Allow real orders', true))) return;

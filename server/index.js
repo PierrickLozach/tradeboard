@@ -1,4 +1,5 @@
 // Tradeboard server: REST API + live events + static frontend.
+import { serviceWorker } from './offline.js';
 import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -77,6 +78,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
       if (!origin && req.headers['sec-fetch-site'] === 'cross-site') return res.status(403).json({ error: 'Cross-site request refused' });
     }
     if (req.secure) res.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+    // account data never stays in the browser's HTTP cache (the offline copy is the service worker's, deleted on sign-out)
+    if (lp.startsWith('/api/') && !lp.startsWith('/api/logo/')) res.set('Cache-Control', 'no-store');
     // everything under /api needs a session, whatever the letter case; only signing in is open
     if (password && (lp.startsWith('/api/') || lp === '/api') && !['/api/login', '/api/session'].includes(lp) && !verify(cookie(req, 'tb_sid'))) return res.status(401).json({ error: 'Sign in first', login: true });
     next();
@@ -298,7 +301,7 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     if (password && RISKY(b, s) && !passwordOk(b.confirmPassword)) throw Object.assign(err('Type your password to confirm this change', 403), { reauth: true });
     for (const k of ['liveTrading', 'allowPrivateUrls']) if (k in b) s[k] = b[k] === true;
     for (const k of ['maxOrderUsd', 'maxLeverage', 'dailyLossLimitUsd', 'tickSeconds', 'maxOrdersPerHour', 'maxAiReadsPerHour']) if (k in b) s[k] = Math.max(0, Number(b[k]) || 0);
-    if ('panes' in b && b.panes && typeof b.panes === 'object') { const n = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, Number(v) || 0))); s.panes = { side: n(b.panes.side, 110, 360), left: n(b.panes.left, 280, 760) }; }
+    if ('panes' in b && b.panes && typeof b.panes === 'object' && !(Number(b.panes.at) && Number(s.panes?.at) > Number(b.panes.at))) { const n = (v, lo, hi) => Math.round(Math.min(hi, Math.max(lo, Number(v) || 0))); s.panes = { side: n(b.panes.side, 110, 360), left: n(b.panes.left, 280, 760), at: Math.min(Date.now() + 864e5, Math.max(0, Number(b.panes.at) || Date.now())) }; }
     if ('checkEverySeconds' in b) s.checkEverySeconds = Math.min(86400, Math.max(15, Number(b.checkEverySeconds) || 300));
     if ('auditDays' in b) { s.auditDays = Math.min(365, Math.max(1, Number(b.auditDays) || 30)); audit.days = s.auditDays; audit.prune(); }
     if (s.tickSeconds && s.tickSeconds < 5) s.tickSeconds = 5;
@@ -763,6 +766,9 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
     req.on('close', () => { clearInterval(ping); clients.delete(res); });
   });
 
+  // offline: the service worker (server/offline.js), made from the app's files at start
+  const sw = serviceWorker(path.join(ROOT, 'public'));
+  app.get('/sw.js', (req, res) => res.set({ 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' }).send(sw.body));
   app.use(express.static(path.join(ROOT, 'public'), { index: 'index.html', maxAge: 0 }));
   app.get(/^\/board\/[^/]+$/, (req, res) => res.sendFile(path.join(ROOT, 'public', 'index.html')));
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));

@@ -241,6 +241,23 @@ New blocks link themselves when there is only one obvious place for them (a trig
 - Text signals: whatever a post or webhook says is only ever *judged* by the AI (yes/no). It can never change a board, an amount or an account.
 - Nothing here is financial advice. Leverage can lose the whole margin.
 
+## Offline
+
+Tradeboard keeps a copy of itself in the browser (a service worker, `server/offline.js`), so it opens
+without a network — on a train, or when Fly is unreachable — and shows the last data this browser
+saw, with a yellow bar: *Offline — showing the data of 14:32*. It is read-only: a change made
+offline is refused with *You are offline: this change was not saved*; nothing is queued or replayed
+later. Your boards keep running on the server the whole time: being offline only stops this browser
+from seeing and changing them. Back online, the bar goes away and the data is fresh again.
+
+- Online, every file and every answer comes from the server first, so the newest version and the
+  live data are always what you see; the copy is only a fallback.
+- Never kept: the live events stream, audit exports, webhooks, signing in and out.
+- The copy of the data is deleted when the session ends (the server answers 401) and on *Sign out*.
+  `/api/` answers carry `Cache-Control: no-store`, so the browser's own cache keeps nothing either.
+- Chrome, Edge, Safari and Firefox. Test: `npm run test:offline` (Chrome, Firefox and WebKit,
+  against a throwaway server and data folder).
+
 ## Use from another computer or with TradingView
 
 TradingView must reach your webhook URL from the internet. Use a tunnel, for example `cloudflared tunnel --url http://127.0.0.1:8790`, and paste `https://<tunnel>/hooks/<token>` into the alert. Only `/hooks/*` answers on an unknown host name. To use the whole app remotely:

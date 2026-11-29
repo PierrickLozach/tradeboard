@@ -82,6 +82,21 @@ V1 encoding (escaping, CSV), V2 validation (block schemas, URL rules), V3 web fr
 
 Information integrity and confabulation: the AI only proposes; the app validates every block, keeps calls grounded in the post text, and writes the real change list. Information security: prompt-injection defences above, red-team script against the real models. Human-AI configuration: live trading, real-money boards and risky settings are switched on by a person (with the password when one is set). Value chain: providers and models chosen in Settings; supply chain watched by Dependabot with a 7-day cooldown.
 
+## Offline copy in the browser
+
+The service worker (`server/offline.js`) keeps the app's files and the last answers of `GET /api/…`
+in the browser's Cache Storage, so Tradeboard opens without a network. What this means and how it
+is limited:
+- It holds what the signed-in browser already displayed (boards, positions, plays). Saved keys and
+  secrets are never sent to the browser in the first place (`ACCOUNT_SECRETS`), so they are not in it.
+- It is deleted when a request answers 401 (session ended, password changed, *Sign out everywhere*)
+  and on *Sign out*; `/api/` answers are `Cache-Control: no-store`, so the HTTP cache holds nothing.
+- Changes are never stored or replayed: offline they fail (no CSRF-style replay of queued writes).
+- Never cached: `/api/events`, `/api/audit/export`, `/api/login`, `/api/logout`, `/hooks/`.
+- Residual risk: someone with access to this browser profile while it is offline can read the last
+  data shown, like they could read the open tab. Use a profile of your own, and sign out on a shared
+  computer.
+
 ## Scans
 
 - **Semgrep** (`p/javascript`, `p/nodejs`, `p/expressjs`, `p/xss`, `p/secrets`, `p/owasp-top-ten`): 0 findings. Two reviewed exceptions are marked `nosemgrep` with the reason (the local Interactive Brokers gateway certificate, and the escaped audit detail panel).

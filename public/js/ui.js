@@ -1,6 +1,21 @@
 // Shared helpers: API calls, escaping, toasts, modals, menus, formatting.
+// offline: the time of the copy shown (0 = online); the page shows a bar while it is set
+export const OFFLINE = { since: 0, listeners: new Set() };
+function offlineCopy(at) {
+  const was = OFFLINE.since;
+  OFFLINE.since = at;
+  if (!!was !== !!at || (at && at < was)) for (const f of OFFLINE.listeners) try { f(at); } catch {}
+}
 export async function api(path, { method = 'GET', body } = {}) {
-  const res = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  let res;
+  try { res = await fetch(path, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }); }
+  catch (e) {
+    offlineCopy(OFFLINE.since || Date.now());
+    throw new Error(method === 'GET' ? 'You are offline.' : 'You are offline: this change was not saved. Your boards keep running on the server.');
+  }
+  const copied = res.headers.get('x-tb-offline');
+  if (copied !== null) offlineCopy(Math.min(OFFLINE.since || Infinity, Number(copied) || Date.now()));
+  else if (method === 'GET') offlineCopy(0);
   const j = await res.json().catch(() => ({}));
   if (res.status === 401 && j.login) { showLogin(); throw new Error('Sign in first'); }
   if (!res.ok) throw Object.assign(new Error(j.error || `Error ${res.status}`), { status: res.status, reauth: !!j.reauth });

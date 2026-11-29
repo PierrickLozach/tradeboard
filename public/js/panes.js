@@ -9,17 +9,18 @@ const MIN_CANVAS = 420;
 // browsers and computers that open Tradeboard get them too
 export function initPanes(app) {
   const saved = (() => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } })();
-  const w = { side: saved.side ?? DEF.side, left: saved.left ?? DEF.left };
-  // sent at once when a drag ends; arrow keys are grouped (300 ms); anything pending is sent when the page is left.
+  const w = { side: saved.side ?? DEF.side, left: saved.left ?? DEF.left, at: Number(saved.at) || 0 };
   // keepalive lets the request finish even if the page reloads or closes right after.
-  let serverTimer = null, pending = false;
+  let pending = false;
   const send = () => {
-    clearTimeout(serverTimer); serverTimer = null;
     if (!pending) return;
     pending = false;
-    fetch('/api/settings', { method: 'PATCH', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ panes: { side: w.side, left: w.left } }) }).catch(() => {});
+    fetch('/api/settings', { method: 'PATCH', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ panes: { side: w.side, left: w.left, at: w.at } }) }).catch(() => {});
   };
-  const saveServer = (now = false) => { pending = true; clearTimeout(serverTimer); if (now) send(); else serverTimer = setTimeout(send, 300); };
+  // every change is sent at once (a save left for later can be lost when the page reloads); each carries
+  // the time it was chosen and the app keeps the newest, so requests arriving out of order do no harm
+  const saveServer = () => { pending = true; send(); };
+
   addEventListener('pagehide', send);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') send(); });
   const clamp = (name, v) => {
@@ -38,7 +39,7 @@ export function initPanes(app) {
       bar.setAttribute('aria-valuemax', String(LIM[name][1]));
     }
   };
-  const save = (now = false) => { try { localStorage.setItem(KEY, JSON.stringify(w)); } catch {} saveServer(now); };
+  const save = (now = false) => { w.at = Date.now(); try { localStorage.setItem(KEY, JSON.stringify(w)); } catch {} saveServer(now); };
   for (const [name, label] of [['side', 'Resize the boards list'], ['left', 'Resize the chat']]) {
     const bar = document.createElement('div');
     bar.className = 'pane-bar';
@@ -84,6 +85,8 @@ export function initPanes(app) {
   return {
     fromSettings(p) {
       if (!p || (p.side === w.side && p.left === w.left)) return;
+      // an older choice (a reload that came back before the newest one was saved) does not win
+      if (w.at && !(Number(p.at) > w.at)) return;
       w.side = p.side ?? w.side; w.left = p.left ?? w.left;
       try { localStorage.setItem(KEY, JSON.stringify(w)); } catch {}
       apply();

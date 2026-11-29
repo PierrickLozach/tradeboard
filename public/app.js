@@ -1,5 +1,5 @@
 // Tradeboard frontend: boards, chat, plays, canvas wiring, live updates.
-import { api, $, $$, esc, toast, menu, confirmBox, money, num, when, ago, safeUrl } from './js/ui.js';
+import { api, OFFLINE, $, $$, esc, toast, menu, confirmBox, money, num, when, ago, safeUrl } from './js/ui.js';
 import { BoardView } from './js/canvas.js';
 import { editSignal, editTrigger, editAction } from './js/editors.js';
 import { openSettings } from './js/settings.js';
@@ -30,8 +30,23 @@ const view = new BoardView({
 
 async function refreshState() { S.state = await api('/api/state'); panes?.fromSettings(S.state.settings?.panes); setCardSettings(S.state.settings); setEditorSettings(S.state.settings); renderRecents(); renderTop(); if (S.board) view.render(); }
 
+// ------------------------------------------------------------------ offline
+// Tradeboard opens without a network and shows the last data this browser saw (server/offline.js).
+// A bar says so; changes are refused with a clear message. Boards keep running on the server.
+function offlineBar(at) {
+  let bar = document.getElementById('offline-bar');
+  if (!at) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'offline-bar'; bar.className = 'offline-bar'; bar.setAttribute('role', 'status'); document.body.prepend(bar); }
+  const t = new Date(at);
+  const when = Date.now() - at < 864e5 ? t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : t.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  bar.textContent = `Offline — showing the data of ${when}. Changes wait for the network; your boards keep running on the server.`;
+}
+OFFLINE.listeners.add(offlineBar);
+addEventListener('online', () => { if (OFFLINE.since) refreshState().catch(() => {}); });
+if ('serviceWorker' in navigator && isSecureContext) addEventListener('load', () => navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {}));
+
 async function boot() {
-  const sess = await fetch('/api/session').then((r) => r.json());
+  const sess = await fetch('/api/session').then((r) => r.json()).catch(() => ({ signedIn: true, offline: true }));
   if (!sess.signedIn) { (await import('./js/ui.js')).showLogin(); return; }
   [S.meta] = await Promise.all([api('/api/meta'), refreshState()]);
   const m = location.pathname.match(/^\/board\/([^/]+)/);

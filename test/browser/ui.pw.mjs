@@ -684,14 +684,17 @@ try {
     await page.locator('.pane-bar[data-pane=left]').focus();
     await page.keyboard.press('Shift+ArrowRight');
     assert.equal(await width('.left'), 320, 'Shift + → widens by 40 px');
+    if (process.env.V) console.log('   … before reload', JSON.stringify((await api('/api/state')).settings.panes), await page.evaluate(() => localStorage.getItem('tb.panes')));
     await page.reload();
+    if (process.env.V) { await page.waitForSelector('.node'); console.log('   … after reload', JSON.stringify((await api('/api/state')).settings.panes), await page.evaluate(() => localStorage.getItem('tb.panes'))); }
     await page.waitForSelector('.node');
     assert.equal(await width('.left'), 320, 'kept after a reload');
     assert.equal(await width('.side'), side0 + 60);
     // saved in the app too: another browser (empty storage) opens with the same widths
     let saved;
     for (let i = 0; i < 30; i++) { saved = (await api('/api/state')).settings.panes; if (saved?.left === 320) break; await page.waitForTimeout(100); }
-    assert.deepEqual(saved, { side: side0 + 60, left: 320 }, 'saved in the app even though the page reloaded right after');
+    assert.deepEqual({ side: saved?.side, left: saved?.left }, { side: side0 + 60, left: 320 }, 'saved in the app even though the page reloaded right after');
+    assert.ok(saved.at > 0, 'with the time it was chosen (the newest wins)');
     {
       const other = await browser.newContext({ viewport: page.viewportSize() });
       const p2 = await other.newPage();
