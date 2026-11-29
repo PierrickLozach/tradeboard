@@ -1,7 +1,7 @@
 # Tradeboard on Fly.io (built by Fly's own builder, not on this Mac).
 # /data is the Fly volume; the encryption key comes from the TB_MASTER_KEY secret, never from the disk.
 # base image pinned by digest (a re-pushed tag cannot change what is built); Dependabot proposes updates
-FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+FROM node:25-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./
