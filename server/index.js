@@ -64,7 +64,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   const newSession = () => sign(`${Date.now() + 30 * 864e5}:${crypto.randomBytes(16).toString('base64url')}:${Number(db.settings.sessionEpoch) || 0}`);
   const cookie = (req, name) => (req.headers.cookie || '').split(/;\s*/).map((c) => c.split('=')).find(([k]) => k === name)?.[1];
   app.use((req, res, next) => {
-    res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin',
+    // a private board: never in search results, whatever links to it (header on every answer, files and API included)
+    res.set({ 'X-Robots-Tag': 'noindex, nofollow, noarchive', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin',
       'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()',
       'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" });
     const lp = req.path.toLowerCase();
@@ -189,6 +190,8 @@ export function createApp({ dataDir = process.env.TB_DATA || path.join(ROOT, 'da
   const globalFails = [];
   // public (Fly's health check): says only that the app answers, nothing about the boards
   app.get('/healthz', (req, res) => res.json({ ok: true }));
+  // crawlers may read the pages (so they see the noindex above) but not the API; AI crawlers nothing
+  app.get('/robots.txt', (req, res) => res.type('text/plain').send('User-agent: *\nDisallow: /api/\nDisallow: /hooks/\n\nUser-agent: GPTBot\nUser-agent: ClaudeBot\nUser-agent: CCBot\nUser-agent: Google-Extended\nUser-agent: PerplexityBot\nDisallow: /\n'));
   app.get('/api/session', (req, res) => res.json({ passwordRequired: !!password, signedIn: !password || verify(cookie(req, 'tb_sid')) }));
   app.post('/api/login', (req, res) => {
     // behind TRUST_PROXY the proxy's last hop is trusted, never a header the client wrote itself
