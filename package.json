@@ -18,7 +18,7 @@
     "test:offline": "node test/browser/offline.pw.mjs all"
   },
   "dependencies": {
-    "ccxt": "^4.5.0",
+    "ccxt": "^4.5.94",
     "express": "^5.1.0",
     "undici": "^7.30.2"
   },
